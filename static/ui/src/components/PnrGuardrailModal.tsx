@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CutoverTask } from '../types';
 
 export type GuardrailRequest =
@@ -34,19 +34,33 @@ export const PnrGuardrailModal: React.FC<Props> = ({
   const [confirmPhrase, setConfirmPhrase] = useState('');
   const [reason, setReason] = useState('');
 
+  useEffect(() => {
+    setConfirmPhrase('');
+    setReason('');
+  }, [request]);
+
+  useEffect(() => {
+    if (!request || busy) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [request, busy, onCancel]);
+
   if (!request) return null;
 
   const isIrrev = request.kind === 'IRREVERSIBLE_START';
   const isAbort = request.kind === 'ABORT_ROLLBACK';
-  const phraseValid = !isIrrev || confirmPhrase.trim().toUpperCase() === 'CONFIRM PNR';
+  const requiredPhrase = isIrrev ? 'CONFIRM PNR' : isAbort ? 'CONFIRM ABORT' : null;
+  const phraseValid =
+    !requiredPhrase || confirmPhrase.trim().toUpperCase() === requiredPhrase;
   const reasonValid = reason.trim().length >= 6;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!phraseValid || !reasonValid || busy) return;
     onConfirm(reason.trim());
-    setConfirmPhrase('');
-    setReason('');
   };
 
   return (
@@ -92,13 +106,14 @@ export const PnrGuardrailModal: React.FC<Props> = ({
             </p>
           )}
 
-          {isIrrev && (
+          {requiredPhrase && (
             <label className="pz-modal-field">
-              Type <code>CONFIRM PNR</code> to unlock irreversible transition
+              Type <code>{requiredPhrase}</code> to{' '}
+              {isIrrev ? 'unlock irreversible transition' : 'confirm rollback activation'}
               <input
                 value={confirmPhrase}
                 onChange={(e) => setConfirmPhrase(e.target.value)}
-                placeholder="CONFIRM PNR"
+                placeholder={requiredPhrase}
                 autoFocus
               />
             </label>
@@ -124,11 +139,7 @@ export const PnrGuardrailModal: React.FC<Props> = ({
             type="button"
             className="pz-btn"
             disabled={busy}
-            onClick={() => {
-              setConfirmPhrase('');
-              setReason('');
-              onCancel();
-            }}
+            onClick={onCancel}
           >
             Cancel
           </button>

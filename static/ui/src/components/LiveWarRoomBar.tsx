@@ -35,7 +35,14 @@ export const LiveWarRoomBar: React.FC<Props> = ({
   onReturnToLiveClock,
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [confirmingStop, setConfirmingStop] = useState(false);
   const isLive = Boolean(liveSession?.active && liveSession.startedAtMs);
+
+  useEffect(() => {
+    if (!isLive || busy) {
+      setConfirmingStop(false);
+    }
+  }, [isLive, busy]);
 
   useEffect(() => {
     if (!isLive && !lastSyncedAtMs) return;
@@ -51,6 +58,12 @@ export const LiveWarRoomBar: React.FC<Props> = ({
   const syncedAgoSec = lastSyncedAtMs
     ? Math.max(0, Math.floor((nowMs - lastSyncedAtMs) / 1000))
     : null;
+
+  const syncStale =
+    autoSyncEnabled &&
+    !isBackgroundSyncing &&
+    syncedAgoSec !== null &&
+    syncedAgoSec >= 45;
 
   if (!isLive) {
     return (
@@ -88,7 +101,9 @@ export const LiveWarRoomBar: React.FC<Props> = ({
           {isBackgroundSyncing
             ? 'Syncing Jira...'
             : syncedAgoSec !== null
-              ? `Synced ${syncedAgoSec}s ago`
+              ? syncStale
+                ? `Sync lagging (${syncedAgoSec}s ago)`
+                : `Synced ${syncedAgoSec}s ago`
               : 'Connected to Jira'}
         </span>
         {dryRunOverrideActive && (
@@ -111,13 +126,38 @@ export const LiveWarRoomBar: React.FC<Props> = ({
           />
           Auto-sync Jira (15s)
         </label>
-        <button
-          className="pz-btn pz-btn-danger pz-btn-sm"
-          disabled={busy}
-          onClick={onStopLive}
-        >
-          ■ End Live Cutover
-        </button>
+        {confirmingStop ? (
+          <>
+            <button
+              type="button"
+              className="pz-btn pz-btn-danger pz-btn-sm"
+              disabled={busy}
+              onClick={() => {
+                setConfirmingStop(false);
+                onStopLive();
+              }}
+            >
+              Confirm End T0
+            </button>
+            <button
+              type="button"
+              className="pz-btn pz-btn-sm"
+              disabled={busy}
+              onClick={() => setConfirmingStop(false)}
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="pz-btn pz-btn-danger pz-btn-sm"
+            disabled={busy}
+            onClick={() => setConfirmingStop(true)}
+          >
+            ■ End Live Cutover
+          </button>
+        )}
       </div>
     </div>
   );
