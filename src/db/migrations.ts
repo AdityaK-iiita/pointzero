@@ -60,9 +60,10 @@ const migrationQueue = new Queue({ key: 'pz-migrations' });
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const enqueueMigrations = async (): Promise<void> => {
-  await migrationQueue.push({
+  const { jobId } = await migrationQueue.push({
     body: { triggeredAt: Date.now() },
   });
+  console.log('[PointZero] Enqueued Forge SQL migration job:', jobId);
 };
 
 export const applyMigrationsWithRetry = async (maxAttempts = 3): Promise<string[]> => {

@@ -47,9 +47,7 @@ modules:
   consumer:
     - key: pz-migration-consumer
       queue: pz-migrations
-      resolver:
-        function: pz-run-migrations
-        method: runMigrations
+      function: pz-run-migrations
 
   trigger:
     - key: pz-lifecycle-trigger
