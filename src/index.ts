@@ -1,5 +1,5 @@
 import Resolver from '@forge/resolver';
-import { applyMigrationsWithRetry } from './db/migrations';
+import { applyMigrationsWithRetry, ensureMigrationsOnce } from './db/migrations';
 import {
   appendExecutionEvent,
   clearTaskActuals,
@@ -98,12 +98,11 @@ resolver.define('getAssignableUsers', async ({ payload }) => {
 resolver.define('listPlans', async ({ payload }) => {
   const { projectKey } = (payload ?? {}) as { projectKey?: string };
   try {
-    return await listPlans(projectKey);
-  } catch {
-    // First-boot safety net if lifecycle async consumer hasn't finished yet
-    await applyMigrationsWithRetry(1);
-    return listPlans(projectKey);
+    await ensureMigrationsOnce();
+  } catch (err) {
+    console.error('[PointZero] Cold-start auto-migration failed:', err);
   }
+  return listPlans(projectKey);
 });
 
 resolver.define('createOrUpdatePlan', async ({ payload }) => {

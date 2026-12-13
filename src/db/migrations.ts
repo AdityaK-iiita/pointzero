@@ -84,6 +84,22 @@ export const applyMigrationsWithRetry = async (maxAttempts = 3): Promise<string[
   throw lastError;
 };
 
+let coldStartMigrationPromise: Promise<string[]> | null = null;
+
+/**
+ * Runs pending Forge SQL migrations once per cold-start runtime container.
+ * Resets on failure so subsequent invocations can retry cleanly.
+ */
+export const ensureMigrationsOnce = async (): Promise<string[]> => {
+  if (!coldStartMigrationPromise) {
+    coldStartMigrationPromise = applyMigrationsWithRetry(1).catch((err) => {
+      coldStartMigrationPromise = null;
+      throw err;
+    });
+  }
+  return coldStartMigrationPromise;
+};
+
 export const runMigrations = async (): Promise<void> => {
   await applyMigrationsWithRetry();
 };
