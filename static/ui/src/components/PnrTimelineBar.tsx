@@ -7,6 +7,18 @@ interface Props {
   isSimulating: boolean;
 }
 
+type MarkerAlign = 'center' | 'left' | 'right';
+
+interface TopMarker {
+  id: 'window' | 'rto' | 'pnr';
+  pctNum: number;
+  label: string;
+  title: string;
+  className: string;
+  tier: number;
+  align: MarkerAlign;
+}
+
 export const PnrTimelineBar: React.FC<Props> = ({
   bundle,
   currentTimeMin,
@@ -26,7 +38,10 @@ export const PnrTimelineBar: React.FC<Props> = ({
     60
   );
   const scaleMax = Math.ceil((maxMinutes + 15) / 10) * 10;
-  const pct = (m: number) => `${Math.max(0, Math.min(100, (m / scaleMax) * 100)).toFixed(2)}%`;
+  const toPctNum = (m: number) => Math.max(0, Math.min(100, (m / scaleMax) * 100));
+  const pct = (m: number) => `${toPctNum(m).toFixed(2)}%`;
+  const getAlign = (p: number): MarkerAlign =>
+    p < 10 ? 'left' : p > 90 ? 'right' : 'center';
 
   const outageStart = rcps.outageStart ?? 0;
   const serviceUp = rcps.serviceUp ?? 0;
@@ -35,6 +50,57 @@ export const PnrTimelineBar: React.FC<Props> = ({
   const pnrBreached =
     Boolean(rb?.structuralPnrCrossed) ||
     (rb?.abortDecisionMargin !== null && (rb?.abortDecisionMargin ?? 0) < 0);
+
+  // Build top markers and automatically stagger labels that fall within 15% horizontally
+  const rawMarkers: Omit<TopMarker, 'tier' | 'align'>[] = [
+    {
+      id: 'window',
+      pctNum: toPctNum(plan.window_minutes),
+      label: `Win ${plan.window_minutes}m`,
+      title: `Maintenance Window Cap: t=${plan.window_minutes}m`,
+      className: 'marker-window',
+    },
+  ];
+
+  if (rtoLimitAt !== null) {
+    rawMarkers.push({
+      id: 'rto',
+      pctNum: toPctNum(rtoLimitAt),
+      label: `RTO t=${rtoLimitAt}m`,
+      title: `RTO Deadline: t=${rtoLimitAt}m`,
+      className: 'marker-rto',
+    });
+  }
+
+  if (pnrAt !== null) {
+    rawMarkers.push({
+      id: 'pnr',
+      pctNum: toPctNum(pnrAt),
+      label: `PNR t=${pnrAt}m`,
+      title: `Effective PNR Deadline: t=${pnrAt}m`,
+      className: `marker-pnr ${pnrBreached ? 'breached' : ''}`,
+    });
+  }
+
+  const tierLastPct = [-100, -100, -100];
+  const topMarkers: TopMarker[] = [...rawMarkers]
+    .sort((a, b) => a.pctNum - b.pctNum)
+    .map((m) => {
+      let tier = 0;
+      for (let t = 0; t < tierLastPct.length; t++) {
+        if (m.pctNum - tierLastPct[t] >= 15) {
+          tier = t;
+          break;
+        }
+        tier = Math.min(t + 1, tierLastPct.length - 1);
+      }
+      tierLastPct[tier] = m.pctNum;
+      return { ...m, tier, align: getAlign(m.pctNum) };
+    });
+
+  const maxTier = topMarkers.reduce((acc, m) => Math.max(acc, m.tier), 0);
+  const nowPctNum = toPctNum(currentTimeMin);
+  const nowAlign = getAlign(nowPctNum);
 
   return (
     <section className={`pz-timeline-card ${isSimulating ? 'is-sim' : ''}`}>
@@ -87,7 +153,7 @@ export const PnrTimelineBar: React.FC<Props> = ({
       </div>
 
       {/* Horizontal Time Track */}
-      <div className="pz-track-wrap">
+      <div className={`pz-track-wrap stagger-${maxTier}`}>
         <div className="pz-track-bg">
           {/* Planned Outage Span */}
           {rcps.outageStart !== null && rcps.serviceUp !== null && (
@@ -103,44 +169,29 @@ export const PnrTimelineBar: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Window Cap Marker */}
-          <div
-            className="pz-marker marker-window"
-            style={{ left: pct(plan.window_minutes) }}
-            title={`Maintenance Window Cap: t=${plan.window_minutes}m`}
-          >
-            <span className="pz-marker-tag">Win {plan.window_minutes}m</span>
-          </div>
-
-          {/* RTO Cap Marker */}
-          {rtoLimitAt !== null && (
+          {/* Staggered Window, RTO & PNR Markers */}
+          {topMarkers.map((m) => (
             <div
-              className="pz-marker marker-rto"
-              style={{ left: pct(rtoLimitAt) }}
-              title={`RTO Deadline: t=${rtoLimitAt}m`}
+              key={m.id}
+              className={`pz-marker ${m.className}`}
+              style={{ left: `${m.pctNum.toFixed(2)}%` }}
+              title={m.title}
             >
-              <span className="pz-marker-tag">RTO t={rtoLimitAt}m</span>
+              <span className={`pz-marker-tag tier-${m.tier} align-${m.align}`}>
+                {m.label}
+              </span>
             </div>
-          )}
+          ))}
 
-          {/* Effective PNR Marker */}
-          {pnrAt !== null && (
-            <div
-              className={`pz-marker marker-pnr ${pnrBreached ? 'breached' : ''}`}
-              style={{ left: pct(pnrAt) }}
-              title={`Effective PNR Deadline: t=${pnrAt}m`}
-            >
-              <span className="pz-marker-tag">PNR t={pnrAt}m</span>
-            </div>
-          )}
-
-          {/* Current Simulation Clock Needle */}
+          {/* Current Clock Needle */}
           <div
             className="pz-marker marker-now"
-            style={{ left: pct(currentTimeMin) }}
+            style={{ left: `${nowPctNum.toFixed(2)}%` }}
             title={`Current Clock: t=${currentTimeMin}m`}
           >
-            <span className="pz-marker-tag-bottom">Now t={currentTimeMin}m</span>
+            <span className={`pz-marker-tag-bottom align-${nowAlign}`}>
+              Now t={currentTimeMin}m
+            </span>
           </div>
         </div>
 

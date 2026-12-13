@@ -1,16 +1,16 @@
 :root {
-  --bg: #f4f5f7;
+  --bg: #f8f8f9;
   --surface: #ffffff;
-  --border: #dfe1e6;
-  --shadow: 0 1px 2px rgba(9, 30, 66, 0.08);
-  --text: #172b4d;
-  --muted: #5e6c84;
-  --primary: #0c66e4;
-  --primary-hover: #0055cc;
+  --border: #dddee1;
+  --shadow: 0 1px 1px rgba(9, 30, 66, 0.07), 0 0 1px rgba(9, 30, 66, 0.12);
+  --text: #292a2e;
+  --muted: #505258;
+  --primary: #1868db;
+  --primary-hover: #1558bc;
   --success: #1f845a;
   --warning: #b65c02;
   --danger: #c9372c;
-  --purple: #5e4db2;
+  --purple: #964ac0;
 }
 
 * { box-sizing: border-box; }
@@ -73,6 +73,7 @@ select, input[type='number'], input[type='text'], input:not([type]) {
 
 /* Alerts */
 .pz-error-banner {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
   background: #ffeceb; border: 1px solid #f87168; color: var(--danger);
   padding: 10px 14px; border-radius: 6px; margin-bottom: 12px; font-weight: 500;
 }
@@ -911,3 +912,121 @@ select, input[type='number'], input[type='text'], input:not([type]) {
 .pz-ip-deadline-label { font-size: 12px; color: var(--text); }
 .pz-ip-deadline-detail { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
 .pz-ip-deadline-slip-warn { color: var(--danger); font-weight: 600; }
+
+/* === 2026 Marketplace-Native Polish Pass === */
+.pz-controls select {
+  max-width: 195px;
+  text-overflow: ellipsis;
+}
+.pz-kpi-value,
+.pz-meta-chip,
+.pz-marker-tag,
+.pz-marker-tag-bottom,
+.pz-track-axis {
+  font-variant-numeric: tabular-nums;
+}
+.fill-warning { background: var(--warning); }
+
+/* Crisp left semantic accent rails */
+.pz-verdict-bar { border-left-width: 4px; }
+.pz-conflict-box { border-left: 4px solid var(--warning); }
+
+/* Unsaved What-If simulation distinction */
+.pz-timeline-card.is-sim {
+  border: 1.5px dashed #0e7490;
+  background: #f2fcff;
+}
+
+/* Empty Hero 3-Pillar Strip */
+.pz-empty-pillars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  max-width: 780px;
+  margin: 0 auto 22px;
+  text-align: left;
+}
+.pz-empty-pillar {
+  background: #f8f8f9;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.pz-empty-pillar strong {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+.pz-empty-pillar span {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+/* Compact Dismissible 3-Step Walkthrough Bar */
+.pz-guide-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  background: #f1f6ff;
+  border: 1px solid #cce0ff;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+.pz-guide-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pz-guide-label {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #1558bc;
+  margin-right: 2px;
+}
+.pz-guide-chip {
+  border: 1px solid #85b8ff;
+  background: #ffffff;
+  color: #1558bc;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.pz-guide-chip:hover:not(:disabled) {
+  background: #e9f2ff;
+}
+.pz-guide-chip.done {
+  background: #dcfff1;
+  border-color: #4bce97;
+  color: #164b35;
+}
+
+/* Staggered & Edge-Clamped Timeline Markers */
+.pz-track-wrap.stagger-0 { padding-top: 22px; }
+.pz-track-wrap.stagger-1 { padding-top: 40px; }
+.pz-track-wrap.stagger-2 { padding-top: 58px; }
+
+.pz-marker-tag.tier-0 { top: -20px; }
+.pz-marker-tag.tier-1 { top: -38px; }
+.pz-marker-tag.tier-2 { top: -56px; }
+
+.pz-marker-tag.align-left,
+.pz-marker-tag-bottom.align-left {
+  left: 0;
+  transform: translateX(0);
+}
+.pz-marker-tag.align-right,
+.pz-marker-tag-bottom.align-right {
+  left: auto;
+  right: 0;
+  transform: translateX(0);
+}

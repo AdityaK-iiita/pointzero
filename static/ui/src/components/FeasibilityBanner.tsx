@@ -56,6 +56,26 @@ export const FeasibilityBanner: React.FC<Props> = ({
       ? Math.min(100, Math.round((rcps.outageDuration / plan.rto_minutes) * 100))
       : 0;
 
+  let pnrPct = 0;
+  let pnrFillClass = 'fill-success';
+  if (rb) {
+    if (rb.structuralPnrCrossed || (rb.abortDecisionMargin !== null && rb.abortDecisionMargin < 0)) {
+      pnrPct = 100;
+      pnrFillClass = 'fill-danger';
+    } else if (rb.effectivePnrDeadline !== null) {
+      if (rb.effectivePnrDeadline <= 0) {
+        pnrPct = 100;
+        pnrFillClass = 'fill-danger';
+      } else {
+        pnrPct = Math.max(
+          4,
+          Math.min(100, Math.round((currentTimeMin / rb.effectivePnrDeadline) * 100))
+        );
+        pnrFillClass = pnrPct >= 80 ? 'fill-warning' : 'fill-success';
+      }
+    }
+  }
+
   return (
     <section className="pz-banner-wrap">
       <div className={`pz-verdict-bar tone-${meta.tone}`}>
@@ -74,12 +94,14 @@ export const FeasibilityBanner: React.FC<Props> = ({
         <p className="pz-recommendation">{evaluation.recommendation}</p>
       </div>
 
-      {/* Three Executive Pillars */}
+      {/* Three Balanced Executive Pillars */}
       <div className="pz-kpi-grid">
         <div className={`pz-kpi-card ${rcps && !rcps.windowFeasible ? 'card-fail' : ''}`}>
           <div className="pz-kpi-head">
             <span className="pz-kpi-label">Maintenance Window</span>
-            <span className="pz-algo-tag" title="Deterministic Serial-SGS RCPS">RCPS</span>
+            <span className="pz-algo-tag" title="Deterministic Serial-SGS RCPS Scheduler">
+              CAPACITY
+            </span>
           </div>
           <div className="pz-kpi-value">
             {rcps ? `${rcps.makespanEnd}m` : '—'}
@@ -180,7 +202,10 @@ export const FeasibilityBanner: React.FC<Props> = ({
               </span>
             )}
           </div>
-          <div className="pz-kpi-foot" style={{ marginTop: 10 }}>
+          <div className="pz-meter-track" title="Abort runway elapsed toward PNR deadline">
+            <div className={`pz-meter-fill ${pnrFillClass}`} style={{ width: `${pnrPct}%` }} />
+          </div>
+          <div className="pz-kpi-foot">
             {!rb ? (
               '—'
             ) : rb.structuralPnrCrossed ? (

@@ -57,6 +57,7 @@ export default function App() {
   const [addTaskOpen, setAddTaskOpen] = useState<boolean>(false);
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [showJudgeGuide, setShowJudgeGuide] = useState<boolean>(true);
 
   // Live War-Room & Clock states
   const [currentTimeMin, setCurrentTimeMin] = useState<number>(0);
@@ -787,30 +788,44 @@ export default function App() {
               <button
                 className={`pz-btn ${labOpen ? 'pz-btn-subtle-active' : ''}`}
                 onClick={() => setLabOpen((v) => !v)}
+                title="Dry-Run clock, plan settings, and cycle stress tests"
               >
                 {labHasActiveState && <span className="pz-live-dot" />}
-                Dry-Run Lab {labOpen ? '▴' : '▾'}
+                Lab {labOpen ? '▴' : '▾'}
               </button>
               <button
                 className={`pz-btn ${showSimDrawer ? 'pz-btn-subtle-active' : ''}`}
                 onClick={() => setShowSimDrawer((v) => !v)}
+                title="Run unsaved What-If slip simulations"
               >
-                What-If & Timeline {showSimDrawer ? '▴' : '▾'}
+                What-If {showSimDrawer ? '▴' : '▾'}
               </button>
 
               <button
                 className="pz-btn"
                 onClick={() => void refreshEvaluation(bundle.plan.id, getEvalTimeArg())}
                 disabled={Boolean(busyAction)}
+                title="Sync live issue statuses and links from Jira"
               >
-                Sync Jira
+                Sync
               </button>
             </>
           )}
         </div>
       </header>
 
-      {errorMsg && <div className="pz-error-banner">{errorMsg}</div>}
+      {errorMsg && (
+        <div className="pz-error-banner" role="alert">
+          <span>{errorMsg}</span>
+          <button
+            className="pz-close"
+            onClick={() => setErrorMsg(null)}
+            aria-label="Dismiss error"
+          >
+            ×
+          </button>
+        </div>
+      )}
       {toastMsg && (
         <div className="pz-toast-banner">
           <span>{toastMsg}</span>
@@ -826,6 +841,20 @@ export default function App() {
             PointZero reads real Jira issues, <code>Blocks</code> dependencies, and assignee
             capacity to expose hidden RTO breaches and compute live abort deadlines.
           </p>
+          <div className="pz-empty-pillars">
+            <div className="pz-empty-pillar">
+              <strong>1. Capacity-Aware Scheduling</strong>
+              <span>Catches responder double-booking invisible in standard Jira timelines.</span>
+            </div>
+            <div className="pz-empty-pillar">
+              <strong>2. Dual Point of No Return</strong>
+              <span>Tracks live temporal abort deadlines and locks irreversible tasks.</span>
+            </div>
+            <div className="pz-empty-pillar">
+              <strong>3. SHA-256 Audit &amp; Rovo / MCP</strong>
+              <span>Tamper-evident Forge SQL ledger with live AI Cutover Commander actions.</span>
+            </div>
+          </div>
           <div className="pz-empty-actions">
             <button
               className="pz-btn pz-btn-primary pz-btn-lg"
@@ -977,26 +1006,65 @@ export default function App() {
             onInspectResponderLoad={() => setActiveTab('LOAD')}
           />
 
+          {showJudgeGuide && (
+            <div className="pz-guide-bar">
+              <div className="pz-guide-steps">
+                <span className="pz-guide-label">Quick Walkthrough</span>
+                <button
+                  type="button"
+                  className={`pz-guide-chip ${conflictCount === 0 ? 'done' : ''}`}
+                  onClick={() => setActiveTab('LOAD')}
+                >
+                  {conflictCount === 0
+                    ? '✓ 1. Bottlenecks Cleared'
+                    : `1. Resolve ${conflictCount} Responder Bottleneck${conflictCount > 1 ? 's' : ''}`}
+                </button>
+                <button
+                  type="button"
+                  className={`pz-guide-chip ${simBundle ? 'done' : ''}`}
+                  onClick={() => setShowSimDrawer(true)}
+                >
+                  {simBundle ? '✓ 2. What-If Slip Active' : '2. Test What-If Slip'}
+                </button>
+                <button
+                  type="button"
+                  className={`pz-guide-chip ${auditReport ? 'done' : ''}`}
+                  onClick={handleExportAudit}
+                  disabled={Boolean(busyAction)}
+                >
+                  {auditReport ? '✓ 3. SHA-256 Chain Verified' : '3. Verify SHA-256 Audit'}
+                </button>
+              </div>
+              <button
+                type="button"
+                className="pz-close"
+                onClick={() => setShowJudgeGuide(false)}
+                aria-label="Hide quick walkthrough"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          <PnrTimelineBar
+            bundle={displayBundle}
+            currentTimeMin={currentTimeMin}
+            isSimulating={Boolean(simBundle)}
+          />
+
           {showSimDrawer && (
-            <>
-              <PnrTimelineBar
-                bundle={displayBundle}
-                currentTimeMin={currentTimeMin}
-                isSimulating={Boolean(simBundle)}
-              />
-              <WhatIfSimulator
-                tasks={bundle.tasks}
-                baseline={bundle}
-                simulated={simBundle}
-                simTaskKey={simTaskKey}
-                simDelayMin={simDelayMin}
-                busy={Boolean(busyAction)}
-                onSelectTask={setSimTaskKey}
-                onSimulate={handleSimulateSlip}
-                onCommitSlip={(key, delay) => void handleRecordSlip(key, delay, true)}
-                onClear={clearSimulation}
-              />
-            </>
+            <WhatIfSimulator
+              tasks={bundle.tasks}
+              baseline={bundle}
+              simulated={simBundle}
+              simTaskKey={simTaskKey}
+              simDelayMin={simDelayMin}
+              busy={Boolean(busyAction)}
+              onSelectTask={setSimTaskKey}
+              onSimulate={handleSimulateSlip}
+              onCommitSlip={(key, delay) => void handleRecordSlip(key, delay, true)}
+              onClear={clearSimulation}
+            />
           )}
 
           {/* Focused Operational Navigation Bar */}
