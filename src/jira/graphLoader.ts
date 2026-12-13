@@ -85,10 +85,14 @@ export async function loadAndEvaluatePlan(params: {
 }): Promise<LoadedPlanBundle> {
   const { plan } = params;
 
-  let rawIssues =
+  const [initialIssues, actualsMap] = await Promise.all([
     params.knownIssueKeys && params.knownIssueKeys.length > 0
-      ? await bulkFetchIssuesByKeys(params.knownIssueKeys)
-      : await searchPlanIssuesByLabel(plan.project_key, plan.plan_slug);
+      ? bulkFetchIssuesByKeys(params.knownIssueKeys)
+      : searchPlanIssuesByLabel(plan.project_key, plan.plan_slug),
+    getTaskActualsMap(plan.id),
+  ]);
+
+  let rawIssues = initialIssues;
 
   // Guard against search/jql eventual consistency immediately after bulk creation
   if (rawIssues.length === 0 && params.knownIssueKeys?.length) {
@@ -110,7 +114,7 @@ export async function loadAndEvaluatePlan(params: {
   }
 
   if (missingPropKeys.length > 0) {
-    const fetched = await runInBatches(missingPropKeys, 5, async (key) => ({
+    const fetched = await runInBatches(missingPropKeys, 8, async (key) => ({
       key,
       raw: await getIssueOpsProperty(key),
     }));
@@ -121,7 +125,6 @@ export async function loadAndEvaluatePlan(params: {
   }
 
   const predsByKey = parseBlocksPredecessors(rawIssues);
-  const actualsMap = await getTaskActualsMap(plan.id);
 
   // Detect whether site has multiple real Jira assignees across the plan or is a 1-user sandbox
   const distinctAssignees = new Set<string>();

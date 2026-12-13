@@ -45,15 +45,19 @@ export interface RawJiraIssue {
   properties?: Record<string, unknown>;
 }
 
+export type JiraAuthMode = 'user' | 'app';
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function jiraRequest<T>(
   pathRoute: ReturnType<typeof route>,
-  init?: { method?: string; body?: unknown },
+  init?: { method?: string; body?: unknown; authMode?: JiraAuthMode },
   maxRetries = 3
 ): Promise<T> {
+  const caller = (init?.authMode ?? 'user') === 'app' ? api.asApp() : api.asUser();
+
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const response = await api.asUser().requestJira(pathRoute, {
+    const response = await caller.requestJira(pathRoute, {
       method: init?.method ?? 'GET',
       headers: {
         Accept: 'application/json',
@@ -62,9 +66,21 @@ export async function jiraRequest<T>(
       ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
 
-    if (response.status === 429 && attempt < maxRetries) {
-      const retryAfterSec = Number(response.headers.get('Retry-After') ?? '1');
-      const backoffMs = Math.max(500, retryAfterSec * 1000) + Math.floor(Math.random() * 250);
+    const isRetryable =
+      response.status === 429 ||
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504;
+
+    if (isRetryable && attempt < maxRetries) {
+      const rawRetryAfter = Number(response.headers.get('Retry-After'));
+      const retryAfterMs =
+        Number.isFinite(rawRetryAfter) && rawRetryAfter > 0
+          ? rawRetryAfter * 1000
+          : 500 * (attempt + 1);
+      // Cap backoff per attempt to stay safely inside Forge 25s resolver ceiling
+      const backoffMs =
+        Math.min(3_000, Math.max(400, retryAfterMs)) + Math.floor(Math.random() * 250);
       await sleep(backoffMs);
       continue;
     }
@@ -200,10 +216,14 @@ export async function setIssueOpsProperty(
   );
 }
 
-export async function getIssueOpsProperty(issueKey: string): Promise<unknown | null> {
+export async function getIssueOpsProperty(
+  issueKey: string,
+  authMode: JiraAuthMode = 'user'
+): Promise<unknown | null> {
   try {
     const resp = await jiraRequest<{ key: string; value: unknown }>(
-      route`/rest/api/3/issue/${issueKey}/properties/${POINTZERO_OPS_PROP_KEY}`
+      route`/rest/api/3/issue/${issueKey}/properties/${POINTZERO_OPS_PROP_KEY}`,
+      { authMode }
     );
     return resp?.value ?? null;
   } catch (err) {
@@ -216,7 +236,8 @@ export async function getIssueOpsProperty(issueKey: string): Promise<unknown | n
 
 export async function getSingleIssue(
   issueKey: string,
-  extraFields: string[] = []
+  extraFields: string[] = [],
+  authMode: JiraAuthMode = 'user'
 ): Promise<RawJiraIssue> {
   const fieldsList = Array.from(
     new Set([
@@ -232,7 +253,8 @@ export async function getSingleIssue(
     ])
   ).join(",");
   return jiraRequest<RawJiraIssue>(
-    route`/rest/api/3/issue/${issueKey}?fields=${fieldsList}`
+    route`/rest/api/3/issue/${issueKey}?fields=${fieldsList}`,
+    { authMode }
   );
 }
 

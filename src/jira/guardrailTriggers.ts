@@ -4,9 +4,11 @@ import { isBlocksLink } from './graphLoader';
 import { parsePointZeroOps, POINTZERO_OPS_PROP_KEY } from './opsProperty';
 
 export const POINTZERO_GUARDRAIL_PROP_KEY = 'pointzero_guardrail';
+const MAX_DFS_FETCHES = 20;
 
 export interface JiraIssueLinkCreatedEvent {
   eventType?: string;
+  selfGenerated?: boolean;
   issueLink?: {
     id?: string | number;
     sourceIssueId?: string | number;
@@ -21,6 +23,7 @@ export interface JiraIssueLinkCreatedEvent {
 
 export interface JiraIssueUpdatedEvent {
   eventType?: string;
+  selfGenerated?: boolean;
   issue?: {
     id?: string;
     key?: string;
@@ -87,11 +90,12 @@ export interface GuardrailDependencies {
 }
 
 const defaultDependencies: GuardrailDependencies = {
-  fetchSingleIssue: (issueIdOrKey) => getSingleIssue(issueIdOrKey),
+  fetchSingleIssue: (issueIdOrKey) => getSingleIssue(issueIdOrKey, [], 'app'),
   getIssueOpsValue: async (issueKey) => {
     try {
       const resp = await jiraRequest<{ key: string; value?: unknown }>(
-        route`/rest/api/3/issue/${issueKey}/properties/${POINTZERO_OPS_PROP_KEY}`
+        route`/rest/api/3/issue/${issueKey}/properties/${POINTZERO_OPS_PROP_KEY}`,
+        { authMode: 'app' }
       );
       return resp?.value ?? null;
     } catch (err) {
@@ -106,25 +110,52 @@ const defaultDependencies: GuardrailDependencies = {
     const ops = parsePointZeroOps(rawProp);
     if (!ops) return null;
 
+    const issueCache = new Map<string, RawJiraIssue>([[seedIssue.key, seedIssue]]);
+    let fetchCount = 0;
+
+    const getCachedIssue = async (key: string): Promise<RawJiraIssue | null> => {
+      const cached = issueCache.get(key);
+      if (cached) return cached;
+      if (fetchCount >= MAX_DFS_FETCHES) return null;
+      fetchCount += 1;
+      try {
+        const fetched = await defaultDependencies.fetchSingleIssue(key);
+        issueCache.set(key, fetched);
+        issueCache.set(fetched.key, fetched);
+        return fetched;
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('Jira API 404')) {
+          return null;
+        }
+        throw err;
+      }
+    };
+
+    const links = seedIssue.fields.issuelinks ?? [];
+    const inwardBlockerKeys = Array.from(
+      new Set(
+        links
+          .filter((l) => isBlocksLink(l) && Boolean(l.inwardIssue?.key))
+          .map((l) => l.inwardIssue!.key)
+      )
+    );
+
+    const blockerIssues = await Promise.all(
+      inwardBlockerKeys.map((key) => getCachedIssue(key))
+    );
+    const openBlockers = blockerIssues
+      .filter((b): b is RawJiraIssue => b !== null && b.fields.status.statusCategory.key !== 'done')
+      .map((b) => b.key);
+
     const visited = new Set<string>([seedIssue.key]);
     const path: string[] = [seedIssue.key];
     let cyclePath: string[] | undefined;
-    const openBlockers: string[] = [];
-
-    const links = seedIssue.fields.issuelinks ?? [];
-    for (const l of links) {
-      if (!isBlocksLink(l)) continue;
-      if (l.inwardIssue?.key) {
-        const blocker = await defaultDependencies.fetchSingleIssue(l.inwardIssue.key);
-        if (blocker.fields.status.statusCategory.key !== 'done') {
-          openBlockers.push(blocker.key);
-        }
-      }
-    }
 
     const dfs = async (currentKey: string, depth: number): Promise<void> => {
       if (depth > 8 || cyclePath) return;
-      const issue = currentKey === seedIssue.key ? seedIssue : await getSingleIssue(currentKey);
+      const issue = await getCachedIssue(currentKey);
+      if (!issue) return;
+
       for (const l of issue.fields.issuelinks ?? []) {
         if (!isBlocksLink(l)) continue;
         const nextKey = l.outwardIssue?.key;
@@ -180,7 +211,8 @@ const defaultDependencies: GuardrailDependencies = {
         key: string;
         value?: GuardrailPropertyState;
       }>(
-        route`/rest/api/3/issue/${issueKey}/properties/${POINTZERO_GUARDRAIL_PROP_KEY}`
+        route`/rest/api/3/issue/${issueKey}/properties/${POINTZERO_GUARDRAIL_PROP_KEY}`,
+        { authMode: 'app' }
       );
       return resp?.value ?? null;
     } catch (err) {
@@ -196,12 +228,14 @@ const defaultDependencies: GuardrailDependencies = {
       {
         method: 'PUT',
         body: state,
+        authMode: 'app',
       }
     );
   },
   postGuardrailComment: async (issueKey, title, bodyText) => {
     await jiraRequest<void>(route`/rest/api/3/issue/${issueKey}/comment`, {
       method: 'POST',
+      authMode: 'app',
       body: {
         body: {
           version: 1,
@@ -250,6 +284,10 @@ export async function processDependencyGuardrailEvent(
   event: GuardrailProductEvent,
   deps: GuardrailDependencies = defaultDependencies
 ): Promise<GuardrailTriggerResult> {
+  if (event.selfGenerated) {
+    return { action: 'IGNORED', reason: 'Ignored self-generated Jira event' };
+  }
+
   if (isIssueLinkEvent(event)) {
     const link = event.issueLink!;
     const linkType = link.issueLinkType;
