@@ -930,7 +930,113 @@ export default function App() {
             isSimulating={Boolean(simBundle)}
           />
 
-          {/* Focused Operational Navigation Bar */}
+          {/* Left Sidebar Navigation + Main Workspace Shell */}
+          <div className="pz-workspace-shell">
+            <aside className="pz-sidebar" aria-label="PointZero Sections">
+              <div className="pz-sidebar-title">PointZero</div>
+              <nav className="pz-sidebar-nav">
+                <button
+                  type="button"
+                  className={activeTab === 'DAG' ? 'pz-nav-item active' : 'pz-nav-item'}
+                  onClick={() => setActiveTab('DAG')}
+                >
+                  <span>Dependency DAG</span>
+                  <span className="pz-nav-meta">{displayBundle.tasks.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={activeTab === 'WHAT_IF' ? 'pz-nav-item active' : 'pz-nav-item'}
+                  onClick={() => setActiveTab('WHAT_IF')}
+                >
+                  <span>What-If Lab</span>
+                  {simBundle && <span className="pz-tab-badge">SIM</span>}
+                </button>
+                <button
+                  type="button"
+                  className={activeTab === 'LOAD' ? 'pz-nav-item active' : 'pz-nav-item'}
+                  onClick={() => setActiveTab('LOAD')}
+                >
+                  <span>Responder Load</span>
+                  {conflictCount > 0 && (
+                    <span className="pz-tab-badge">{conflictCount}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className={activeTab === 'MATRIX' ? 'pz-nav-item active' : 'pz-nav-item'}
+                  onClick={() => setActiveTab('MATRIX')}
+                >
+                  <span>Runbook Matrix</span>
+                </button>
+                <button
+                  type="button"
+                  className={activeTab === 'LAB' ? 'pz-nav-item active' : 'pz-nav-item'}
+                  onClick={() => setActiveTab('LAB')}
+                >
+                  <span>
+                    {labHasActiveState && <span className="pz-live-dot" />} Lab &amp; Controls
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={activeTab === 'AUDIT' ? 'pz-nav-item active' : 'pz-nav-item'}
+                  onClick={handleExportAudit}
+                >
+                  <span>Audit Evidence</span>
+                </button>
+              </nav>
+
+              <div className="pz-sidebar-divider" />
+
+              <div className="pz-sidebar-actions">
+                {hasCycle && (
+                  <button
+                    type="button"
+                    className="pz-btn pz-btn-success pz-btn-sm pz-sidebar-btn"
+                    onClick={handleToggleCycleTest}
+                    disabled={Boolean(busyAction)}
+                  >
+                    Remove Circular Link
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="pz-btn pz-btn-danger pz-btn-sm pz-sidebar-btn"
+                  onClick={() =>
+                    setGuardrail({
+                      kind: 'ABORT_ROLLBACK',
+                      activeRollbackKeys: displayBundle.evaluation.rollback?.activeRollbackKeys ?? [],
+                      rollbackDuration: displayBundle.evaluation.rollback?.rollbackDuration ?? 0,
+                      currentTimeMin,
+                    })
+                  }
+                  disabled={Boolean(busyAction)}
+                >
+                  Abort Cutover
+                </button>
+                <button
+                  type="button"
+                  className="pz-btn pz-btn-sm pz-sidebar-btn"
+                  onClick={() => {
+                    const keys = displayBundle.evaluation.rollback?.irreversibleActiveKeys ?? [];
+                    const targetTask =
+                      displayBundle.tasks.find((t) => keys.includes(t.key)) ??
+                      displayBundle.tasks[0];
+                    if (targetTask) {
+                      setGuardrail({
+                        kind: 'IRREVERSIBLE_START',
+                        task: targetTask,
+                      });
+                    }
+                  }}
+                  disabled={Boolean(busyAction)}
+                >
+                  Cross / Lock PNR
+                </button>
+              </div>
+            </aside>
+
+            <div className="pz-main-pane">
           <div className="pz-subbar">
             <div className="pz-tabs">
               <button
@@ -986,6 +1092,8 @@ export default function App() {
                   Remove Circular Link
                 </button>
               )}
+            </div>
+          </div>
               <button
                 className="pz-btn pz-btn-danger"
                 onClick={() =>
