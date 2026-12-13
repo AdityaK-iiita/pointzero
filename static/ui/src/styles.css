@@ -298,7 +298,15 @@ select, input[type='number'], input[type='text'], input:not([type]) {
 .pz-ops-actions { display: flex; gap: 8px; align-items: center; }
 
 /* Workspace, DAG & Responder Swimlanes */
-.pz-workspace { display: flex; gap: 14px; align-items: flex-start; }
+.pz-workspace {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: flex-start;
+  width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+}
 .pz-dag-shell, .pz-load-shell {
   flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--border);
   border-radius: 8px; overflow: hidden; box-shadow: var(--shadow);
