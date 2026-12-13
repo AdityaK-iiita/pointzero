@@ -1030,3 +1030,108 @@ select, input[type='number'], input[type='text'], input:not([type]) {
   right: 0;
   transform: translateX(0);
 }
+
+/* === Vertical Left Sidebar Below Top Bar === */
+.pz-workspace-shell {
+  display: grid !important;
+  grid-template-columns: 224px minmax(0, 1fr) !important;
+  gap: 18px !important;
+  align-items: start !important;
+  margin-top: 8px;
+}
+
+.pz-sidebar {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 224px !important;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 8px;
+  box-shadow: var(--shadow);
+  position: sticky;
+  top: 12px;
+}
+
+.pz-sidebar-title {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  padding: 4px 10px 8px;
+}
+
+.pz-sidebar-nav {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px;
+}
+
+.pz-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pz-nav-item:hover {
+  background: #f1f2f4;
+}
+
+.pz-nav-item.active {
+  background: #e9f2ff;
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.pz-nav-meta {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pz-sidebar-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 10px 6px;
+}
+
+.pz-sidebar-actions {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+.pz-sidebar-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.pz-main-pane {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+@media (max-width: 900px) {
+  .pz-workspace-shell {
+    grid-template-columns: 1fr !important;
+  }
+  .pz-sidebar {
+    width: 100% !important;
+    position: static;
+  }
+}
