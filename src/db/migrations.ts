@@ -45,10 +45,15 @@ CREATE TABLE IF NOT EXISTS pz_task_actuals (
   PRIMARY KEY (plan_id, issue_key)
 )`;
 
+const ADD_UNIQUE_PLAN_PREV_HASH_INDEX = `
+ALTER TABLE pz_execution_events
+ADD UNIQUE INDEX idx_plan_prev_hash (plan_id, prev_hash)`;
+
 const dbMigrations = migrationRunner
   .enqueue('v001_create_pz_plans', CREATE_PLANS_TABLE)
   .enqueue('v002_create_pz_execution_events', CREATE_EXECUTION_EVENTS_TABLE)
-  .enqueue('v003_create_pz_task_actuals', CREATE_TASK_ACTUALS_TABLE);
+  .enqueue('v003_create_pz_task_actuals', CREATE_TASK_ACTUALS_TABLE)
+  .enqueue('v004_execution_events_unique_prev_hash', ADD_UNIQUE_PLAN_PREV_HASH_INDEX);
 
 const migrationQueue = new Queue({ key: 'pz-migrations' });
 

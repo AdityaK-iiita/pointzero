@@ -277,6 +277,61 @@ export async function clearTaskActuals(planId: string): Promise<void> {
     .execute();
 }
 
+const sleepChainRetry = (ms: number) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+function isDuplicateKeyError(err: unknown): boolean {
+  const visited = new Set<unknown>();
+  let current: unknown = err;
+  while (current && typeof current === 'object' && !visited.has(current)) {
+    visited.add(current);
+    const rec = current as {
+      code?: unknown;
+      errno?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    const code = String(rec.code ?? '').toUpperCase();
+    const msg = String(rec.message ?? '').toLowerCase();
+    if (
+      code === 'ER_DUP_ENTRY' ||
+      rec.errno === 1062 ||
+      msg.includes('duplicate entry') ||
+      msg.includes('er_dup_entry') ||
+      msg.includes('unique constraint') ||
+      msg.includes('1062')
+    ) {
+      return true;
+    }
+    current = rec.cause;
+  }
+  return false;
+}
+
+async function getExecutionEventByIdempotencyKey(
+  idempotencyKey: string
+): Promise<ExecutionEventRow | null> {
+  const existing = await sql
+    .prepare<
+      Omit<ExecutionEventRow, 'created_at_ms' | 'sim_minute_offset'> & {
+        created_at_ms: string | number;
+        sim_minute_offset: number;
+      }
+    >(
+      `SELECT * FROM pz_execution_events WHERE idempotency_key = ? LIMIT 1`
+    )
+    .bindParams(idempotencyKey)
+    .execute();
+
+  const row = existing.rows[0];
+  if (!row) return null;
+  return {
+    ...row,
+    sim_minute_offset: Number(row.sim_minute_offset),
+    created_at_ms: Number(row.created_at_ms),
+  };
+}
+
 export async function appendExecutionEvent(params: {
   planId: string;
   idempotencyKey: string;
@@ -286,56 +341,89 @@ export async function appendExecutionEvent(params: {
   simMinuteOffset: number;
   payload: Record<string, unknown>;
 }): Promise<ExecutionEventRow> {
-  const latest = await sql
-    .prepare<{ entry_hash: string }>(
-      `SELECT entry_hash FROM pz_execution_events WHERE plan_id = ? ORDER BY created_at_ms DESC LIMIT 1`
-    )
-    .bindParams(params.planId)
-    .execute();
+  const existing = await getExecutionEventByIdempotencyKey(params.idempotencyKey);
+  if (existing) {
+    return existing;
+  }
 
-  const prevHash = latest.rows[0]?.entry_hash ?? 'GENESIS';
   const payloadJson = JSON.stringify(params.payload);
-  const createdAtMs = Date.now();
-  const entryHash = createHash('sha256')
-    .update(`${prevHash}|${params.idempotencyKey}|${params.eventType}|${payloadJson}`)
-    .digest('hex');
+  const maxAttempts = 6;
 
-  const id = randomUUID();
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const latest = await sql
+      .prepare<{ entry_hash: string; created_at_ms: string | number }>(
+        `SELECT entry_hash, created_at_ms FROM pz_execution_events WHERE plan_id = ? ORDER BY created_at_ms DESC LIMIT 1`
+      )
+      .bindParams(params.planId)
+      .execute();
 
-  await sql
-    .prepare(
-      `INSERT IGNORE INTO pz_execution_events
-       (id, plan_id, idempotency_key, event_type, issue_key, actor_account_id, sim_minute_offset, payload_json, prev_hash, entry_hash, created_at_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bindParams(
-      id,
-      params.planId,
-      params.idempotencyKey,
-      params.eventType,
-      params.issueKey ?? null,
-      params.actorAccountId,
-      params.simMinuteOffset,
-      payloadJson,
-      prevHash,
-      entryHash,
-      String(createdAtMs)
-    )
-    .execute();
+    const latestRow = latest.rows[0];
+    const prevHash = latestRow?.entry_hash ?? 'GENESIS';
+    const lastTs = latestRow ? Number(latestRow.created_at_ms) : 0;
+    const createdAtMs = Math.max(Date.now(), lastTs + 1);
 
-  return {
-    id,
-    plan_id: params.planId,
-    idempotency_key: params.idempotencyKey,
-    event_type: params.eventType,
-    issue_key: params.issueKey ?? null,
-    actor_account_id: params.actorAccountId,
-    sim_minute_offset: params.simMinuteOffset,
-    payload_json: payloadJson,
-    prev_hash: prevHash,
-    entry_hash: entryHash,
-    created_at_ms: createdAtMs,
-  };
+    const entryHash = createHash('sha256')
+      .update(`${prevHash}|${params.idempotencyKey}|${params.eventType}|${payloadJson}`)
+      .digest('hex');
+
+    const id = randomUUID();
+
+    try {
+      await sql
+        .prepare(
+          `INSERT INTO pz_execution_events
+           (id, plan_id, idempotency_key, event_type, issue_key, actor_account_id, sim_minute_offset, payload_json, prev_hash, entry_hash, created_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bindParams(
+          id,
+          params.planId,
+          params.idempotencyKey,
+          params.eventType,
+          params.issueKey ?? null,
+          params.actorAccountId,
+          params.simMinuteOffset,
+          payloadJson,
+          prevHash,
+          entryHash,
+          String(createdAtMs)
+        )
+        .execute();
+
+      return {
+        id,
+        plan_id: params.planId,
+        idempotency_key: params.idempotencyKey,
+        event_type: params.eventType,
+        issue_key: params.issueKey ?? null,
+        actor_account_id: params.actorAccountId,
+        sim_minute_offset: params.simMinuteOffset,
+        payload_json: payloadJson,
+        prev_hash: prevHash,
+        entry_hash: entryHash,
+        created_at_ms: createdAtMs,
+      };
+    } catch (err) {
+      if (!isDuplicateKeyError(err)) {
+        throw err;
+      }
+
+      const duplicateIdem = await getExecutionEventByIdempotencyKey(params.idempotencyKey);
+      if (duplicateIdem) {
+        return duplicateIdem;
+      }
+
+      if (attempt < maxAttempts) {
+        await sleepChainRetry(20 + Math.floor(Math.random() * 60));
+        continue;
+      }
+      throw new Error(
+        `Failed to append execution event after ${maxAttempts} concurrent chain retries.`
+      );
+    }
+  }
+
+  throw new Error('Failed to append execution event.');
 }
 
 export async function listExecutionEvents(
