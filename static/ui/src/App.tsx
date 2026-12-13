@@ -67,7 +67,7 @@ export default function App() {
   const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number | null>(null);
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'DAG' | 'LOAD' | 'MATRIX' | 'AUDIT'>('DAG');
+  const [activeTab, setActiveTab] = useState<'DAG' | 'WHAT_IF' | 'LOAD' | 'MATRIX' | 'LAB' | 'AUDIT'>('DAG');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [auditReport, setAuditReport] = useState<AuditReportResponse | null>(null);
@@ -784,32 +784,14 @@ export default function App() {
           </button>
 
           {bundle && (
-            <>
-              <button
-                className={`pz-btn ${labOpen ? 'pz-btn-subtle-active' : ''}`}
-                onClick={() => setLabOpen((v) => !v)}
-                title="Dry-Run clock, plan settings, and cycle stress tests"
-              >
-                {labHasActiveState && <span className="pz-live-dot" />}
-                Lab {labOpen ? '▴' : '▾'}
-              </button>
-              <button
-                className={`pz-btn ${showSimDrawer ? 'pz-btn-subtle-active' : ''}`}
-                onClick={() => setShowSimDrawer((v) => !v)}
-                title="Run unsaved What-If slip simulations"
-              >
-                What-If {showSimDrawer ? '▴' : '▾'}
-              </button>
-
-              <button
-                className="pz-btn"
-                onClick={() => void refreshEvaluation(bundle.plan.id, getEvalTimeArg())}
-                disabled={Boolean(busyAction)}
-                title="Sync live issue statuses and links from Jira"
-              >
-                Sync
-              </button>
-            </>
+            <button
+              className="pz-btn"
+              onClick={() => void refreshEvaluation(bundle.plan.id, getEvalTimeArg())}
+              disabled={Boolean(busyAction)}
+              title="Sync live issue statuses and links from Jira"
+            >
+              Sync
+            </button>
           )}
         </div>
       </header>
@@ -893,110 +875,6 @@ export default function App() {
             }}
           />
 
-          {/* Collapsible Dry-Run, Authoring & Demo Controls Drawer */}
-          {labOpen && (
-            <section className="pz-lab-drawer">
-              <div className="pz-lab-group">
-                <span className="pz-lab-label">Dry-Run Clock</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={360}
-                  value={currentTimeMin}
-                  onChange={(e) => setCurrentTimeMin(Math.max(0, Number(e.target.value) || 0))}
-                  style={{ width: 68 }}
-                />
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={() => {
-                    setDryRunClockOverride(true);
-                    void refreshEvaluation(bundle.plan.id, currentTimeMin);
-                  }}
-                  disabled={Boolean(busyAction)}
-                >
-                  Apply t={currentTimeMin}m
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={() => {
-                    const next = currentTimeMin + 15;
-                    setDryRunClockOverride(true);
-                    setCurrentTimeMin(next);
-                    void refreshEvaluation(bundle.plan.id, next);
-                  }}
-                  disabled={Boolean(busyAction)}
-                >
-                  +15m
-                </button>
-              </div>
-
-              <div className="pz-lab-divider" />
-
-              <div className="pz-lab-group">
-                <span className="pz-lab-label">Plan &amp; Tasks</span>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={() => setPlanModalMode('EDIT')}
-                  disabled={Boolean(busyAction)}
-                >
-                  Edit Window / RTO Caps
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={() => setImportModalOpen(true)}
-                  disabled={Boolean(busyAction)}
-                >
-                  ↓ Import Existing Jira Issues
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={() => setAddTaskOpen(true)}
-                  disabled={Boolean(busyAction)}
-                >
-                  + Add Jira Task
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={handleCalibrate}
-                  disabled={Boolean(busyAction)}
-                >
-                  Calibrate from Actuals
-                </button>
-              </div>
-
-              <div className="pz-lab-divider" />
-
-              <div className="pz-lab-group">
-                <span className="pz-lab-label">Stress Tests</span>
-                <button
-                  className={`pz-btn pz-btn-sm ${hasCycle ? 'pz-btn-success' : ''}`}
-                  onClick={handleToggleCycleTest}
-                  disabled={Boolean(busyAction) || bundle.tasks.length < 2}
-                >
-                  {busyAction === 'cycle-test'
-                    ? 'Updating Jira Link...'
-                    : hasCycle
-                      ? 'Remove Cycle Link'
-                      : 'Inject Cycle Preflight Test'}
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={handleSeedDemo}
-                  disabled={Boolean(busyAction)}
-                >
-                  Seed Fresh Demo Copy
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={handleReset}
-                  disabled={Boolean(busyAction)}
-                >
-                  Reset Run
-                </button>
-              </div>
-            </section>
-          )}
-
           <FeasibilityBanner
             bundle={displayBundle}
             currentTimeMin={currentTimeMin}
@@ -1022,7 +900,7 @@ export default function App() {
                 <button
                   type="button"
                   className={`pz-guide-chip ${simBundle ? 'done' : ''}`}
-                  onClick={() => setShowSimDrawer(true)}
+                  onClick={() => setActiveTab('WHAT_IF')}
                 >
                   {simBundle ? '✓ 2. What-If Slip Active' : '2. Test What-If Slip'}
                 </button>
@@ -1052,21 +930,6 @@ export default function App() {
             isSimulating={Boolean(simBundle)}
           />
 
-          {showSimDrawer && (
-            <WhatIfSimulator
-              tasks={bundle.tasks}
-              baseline={bundle}
-              simulated={simBundle}
-              simTaskKey={simTaskKey}
-              simDelayMin={simDelayMin}
-              busy={Boolean(busyAction)}
-              onSelectTask={setSimTaskKey}
-              onSimulate={handleSimulateSlip}
-              onCommitSlip={(key, delay) => void handleRecordSlip(key, delay, true)}
-              onClear={clearSimulation}
-            />
-          )}
-
           {/* Focused Operational Navigation Bar */}
           <div className="pz-subbar">
             <div className="pz-tabs">
@@ -1075,6 +938,13 @@ export default function App() {
                 onClick={() => setActiveTab('DAG')}
               >
                 Dependency DAG ({displayBundle.tasks.length})
+              </button>
+              <button
+                className={activeTab === 'WHAT_IF' ? 'tab active' : 'tab'}
+                onClick={() => setActiveTab('WHAT_IF')}
+              >
+                What-If Lab
+                {simBundle && <span className="pz-tab-badge">SIM</span>}
               </button>
               <button
                 className={activeTab === 'LOAD' ? 'tab active' : 'tab'}
@@ -1090,6 +960,13 @@ export default function App() {
                 onClick={() => setActiveTab('MATRIX')}
               >
                 Runbook Matrix
+              </button>
+              <button
+                className={activeTab === 'LAB' ? 'tab active' : 'tab'}
+                onClick={() => setActiveTab('LAB')}
+              >
+                {labHasActiveState && <span className="pz-live-dot" />}
+                Lab &amp; Controls
               </button>
               <button
                 className={activeTab === 'AUDIT' ? 'tab active' : 'tab'}
@@ -1255,6 +1132,124 @@ export default function App() {
               onOpenImport={() => setImportModalOpen(true)}
               onOpenAddTask={() => setAddTaskOpen(true)}
             />
+          )}
+
+          {activeTab === 'WHAT_IF' && (
+            <WhatIfSimulator
+              tasks={bundle.tasks}
+              baseline={bundle}
+              simulated={simBundle}
+              simTaskKey={simTaskKey}
+              simDelayMin={simDelayMin}
+              busy={Boolean(busyAction)}
+              onSelectTask={setSimTaskKey}
+              onSimulate={handleSimulateSlip}
+              onCommitSlip={(key, delay) => void handleRecordSlip(key, delay, true)}
+              onClear={clearSimulation}
+            />
+          )}
+
+          {activeTab === 'LAB' && (
+            <section className="pz-lab-drawer">
+              <div className="pz-lab-group">
+                <span className="pz-lab-label">Dry-Run Clock</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={360}
+                  value={currentTimeMin}
+                  onChange={(e) => setCurrentTimeMin(Math.max(0, Number(e.target.value) || 0))}
+                  style={{ width: 68 }}
+                />
+                <button
+                  className="pz-btn pz-btn-sm"
+                  onClick={() => {
+                    setDryRunClockOverride(true);
+                    void refreshEvaluation(bundle.plan.id, currentTimeMin);
+                  }}
+                  disabled={Boolean(busyAction)}
+                >
+                  Apply t={currentTimeMin}m
+                </button>
+                <button
+                  className="pz-btn pz-btn-sm"
+                  onClick={() => {
+                    const next = currentTimeMin + 15;
+                    setDryRunClockOverride(true);
+                    setCurrentTimeMin(next);
+                    void refreshEvaluation(bundle.plan.id, next);
+                  }}
+                  disabled={Boolean(busyAction)}
+                >
+                  +15m
+                </button>
+              </div>
+
+              <div className="pz-lab-divider" />
+
+              <div className="pz-lab-group">
+                <span className="pz-lab-label">Plan &amp; Tasks</span>
+                <button
+                  className="pz-btn pz-btn-sm"
+                  onClick={() => setPlanModalMode('EDIT')}
+                  disabled={Boolean(busyAction)}
+                >
+                  Edit Window / RTO Caps
+                </button>
+                <button
+                  className="pz-btn pz-btn-sm"
+                  onClick={() => setImportModalOpen(true)}
+                  disabled={Boolean(busyAction)}
+                >
+                  ↓ Import Existing Jira Issues
+                </button>
+                <button
+                  className="pz-btn pz-btn-sm"
+                  onClick={() => setAddTaskOpen(true)}
+                  disabled={Boolean(busyAction)}
+                >
+                  + Add Jira Task
+                </button>
+                <button
+                  className="pz-btn pz-btn-sm"
+                  onClick={handleCalibrate}
+                  disabled={Boolean(busyAction)}
+                >
+                  Calibrate from Actuals
+                </button>
+              </div>
+
+              <div className="pz-lab-divider" />
+
+              <div className="pz-lab-group">
+                <span className="pz-lab-label">Stress Tests</span>
+                <button
+                  className={`pz-btn pz-btn-sm ${hasCycle ? 'pz-btn-success' : ''}`}
+                  onClick={handleToggleCycleTest}
+                  disabled={Boolean(busyAction) || bundle.tasks.length < 2}
+                >
+                  {busyAction === 'cycle-test'
+                    ? 'Updating Jira Link...'
+                    : hasCycle
+                      ? 'Remove Cycle Link'
+                      : 'Inject Cycle Preflight Test'}
+                </button>
+                <button
+                  className="pz-btn pz-btn-sm"
+                  onClick={handleSeedDemo}
+                  disabled={Boolean(busyAction)}
+                >
+                  Seed Fresh Demo Copy
+                </button>
+                <button
+                  className="pz-btn pz-btn-sm"
+                  onClick={handleReset}
+                  disabled={Boolean(busyAction)}
+                >
+                  Reset Run
+                </button>
+              </div>
+            </section>
           )}
 
           {activeTab === 'AUDIT' && (
