@@ -426,28 +426,67 @@ export async function appendExecutionEvent(params: {
   throw new Error('Failed to append execution event.');
 }
 
+type RawExecutionEventRow = Omit<
+  ExecutionEventRow,
+  'created_at_ms' | 'sim_minute_offset'
+> & {
+  created_at_ms: string | number;
+  sim_minute_offset: number;
+};
+
+function mapExecutionEventRow(r: RawExecutionEventRow): ExecutionEventRow {
+  return {
+    ...r,
+    sim_minute_offset: Number(r.sim_minute_offset),
+    created_at_ms: Number(r.created_at_ms),
+  };
+}
+
+/**
+ * Returns the most recent `limit` execution events in chronological order (oldest -> newest).
+ */
 export async function listExecutionEvents(
   planId: string,
   limit = 100
 ): Promise<ExecutionEventRow[]> {
   const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 100)));
   const res = await sql
-    .prepare<
-      Omit<ExecutionEventRow, 'created_at_ms' | 'sim_minute_offset'> & {
-        created_at_ms: string | number;
-        sim_minute_offset: number;
-      }
-    >(
-      `SELECT * FROM pz_execution_events WHERE plan_id = ? ORDER BY created_at_ms ASC LIMIT ${safeLimit}`
+    .prepare<RawExecutionEventRow>(
+      `SELECT * FROM pz_execution_events WHERE plan_id = ? ORDER BY created_at_ms DESC LIMIT ${safeLimit}`
     )
     .bindParams(planId)
     .execute();
 
-  return res.rows.map((r) => ({
-    ...r,
-    sim_minute_offset: Number(r.sim_minute_offset),
-    created_at_ms: Number(r.created_at_ms),
-  }));
+  return res.rows.map(mapExecutionEventRow).reverse();
+}
+
+/**
+ * Paginates across all execution events for a plan using strictly monotonic created_at_ms.
+ */
+export async function listAllExecutionEvents(
+  planId: string,
+  pageSize = 500
+): Promise<ExecutionEventRow[]> {
+  const safePageSize = Math.max(50, Math.min(500, Math.floor(Number(pageSize) || 500)));
+  const allRows: ExecutionEventRow[] = [];
+  let cursorMs = -1;
+
+  for (let page = 0; page < 100; page++) {
+    const res = await sql
+      .prepare<RawExecutionEventRow>(
+        `SELECT * FROM pz_execution_events WHERE plan_id = ? AND created_at_ms > ? ORDER BY created_at_ms ASC LIMIT ${safePageSize}`
+      )
+      .bindParams(planId, String(cursorMs))
+      .execute();
+
+    if (res.rows.length === 0) break;
+    const mapped = res.rows.map(mapExecutionEventRow);
+    allRows.push(...mapped);
+    cursorMs = mapped[mapped.length - 1].created_at_ms;
+    if (res.rows.length < safePageSize) break;
+  }
+
+  return allRows;
 }
 
 export interface VerifiedEventEntry {
@@ -475,7 +514,7 @@ export interface ChainVerificationResult {
 export async function verifyExecutionChain(
   planId: string
 ): Promise<ChainVerificationResult> {
-  const rows = await listExecutionEvents(planId, 500);
+  const rows = await listAllExecutionEvents(planId, 500);
   let expectedPrev = 'GENESIS';
   let chainValid = true;
   let verifiedCount = 0;
@@ -544,35 +583,47 @@ const LIVE_STOP_EVENTS = new Set([
 export async function getLiveSessionState(
   planId: string
 ): Promise<LiveSessionState> {
-  const rows = await listExecutionEvents(planId, 500);
+  const res = await sql
+    .prepare<RawExecutionEventRow>(
+      `SELECT * FROM pz_execution_events
+       WHERE plan_id = ?
+         AND event_type IN ('LIVE_CUTOVER_STARTED', 'LIVE_CUTOVER_STOPPED', 'PLAN_RESET', 'RESET_EXECUTION', 'EXECUTION_RESET')
+       ORDER BY created_at_ms DESC
+       LIMIT 1`
+    )
+    .bindParams(planId)
+    .execute();
 
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const row = rows[i];
-    if (row.event_type === 'LIVE_CUTOVER_STARTED') {
-      let startedAtMs = row.created_at_ms;
-      try {
-        const parsed = JSON.parse(row.payload_json) as { startedAtMs?: number };
-        if (typeof parsed.startedAtMs === 'number') {
-          startedAtMs = parsed.startedAtMs;
-        }
-      } catch {
-        // Fallback to row.created_at_ms
+  const latest = res.rows[0] ? mapExecutionEventRow(res.rows[0]) : null;
+  if (latest && latest.event_type === 'LIVE_CUTOVER_STARTED') {
+    let startedAtMs = latest.created_at_ms;
+    try {
+      const parsed = JSON.parse(latest.payload_json) as { startedAtMs?: number };
+      if (typeof parsed.startedAtMs === 'number') {
+        startedAtMs = parsed.startedAtMs;
       }
-      const elapsedMinutes = Math.max(
-        0,
-        Math.floor((Date.now() - startedAtMs) / 60000)
-      );
-      return {
-        active: true,
-        startedAtMs,
-        elapsedMinutes,
-        startedByAccountId: row.actor_account_id,
-      };
+    } catch {
+      // Fallback to latest.created_at_ms
     }
+    const elapsedMinutes = Math.max(
+      0,
+      Math.floor((Date.now() - startedAtMs) / 60000)
+    );
+    return {
+      active: true,
+      startedAtMs,
+      elapsedMinutes,
+      startedByAccountId: latest.actor_account_id,
+    };
+  }
 
-    if (LIVE_STOP_EVENTS.has(row.event_type)) {
-      break;
-    }
+  if (latest && LIVE_STOP_EVENTS.has(latest.event_type)) {
+    return {
+      active: false,
+      startedAtMs: null,
+      elapsedMinutes: 0,
+      startedByAccountId: null,
+    };
   }
 
   return {

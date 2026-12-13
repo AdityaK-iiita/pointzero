@@ -453,3 +453,24 @@ export async function addLabelsToIssue(
     },
   });
 }
+
+export async function assertProjectPermission(
+  projectKey: string,
+  permission: 'EDIT_ISSUES' | 'ADMINISTER_PROJECTS' | 'BROWSE_PROJECTS' = 'EDIT_ISSUES'
+): Promise<void> {
+  const cleanKey = projectKey.trim().toUpperCase();
+  if (!cleanKey) {
+    throw new Error('Project key is required to verify Jira permissions.');
+  }
+  const resp = await jiraRequest<{
+    permissions?: Record<string, { havePermission?: boolean }>;
+  }>(
+    route`/rest/api/3/mypermissions?projectKey=${cleanKey}&permissions=${permission}`,
+    { authMode: 'user' }
+  );
+  if (!resp?.permissions?.[permission]?.havePermission) {
+    throw new Error(
+      `Permission denied: Jira permission ${permission} in project ${cleanKey} is required for this PointZero action.`
+    );
+  }
+}

@@ -34,7 +34,6 @@ vi.mock('@forge/sql', () => ({
           }
 
           if (normalized.startsWith('SELECT entry_hash, created_at_ms FROM pz_execution_events WHERE plan_id = ?')) {
-            // Yield microtask so Promise.all calls genuinely race on the same chain head
             await new Promise((r) => setTimeout(r, 5));
             const [planId] = bound as [string];
             const matching = storedEvents
@@ -109,11 +108,50 @@ vi.mock('@forge/sql', () => ({
             return { rows: [] };
           }
 
-          if (normalized.startsWith('SELECT * FROM pz_execution_events WHERE plan_id = ? ORDER BY created_at_ms ASC')) {
+          if (
+            normalized.startsWith(
+              'SELECT * FROM pz_execution_events WHERE plan_id = ? AND event_type IN ('
+            )
+          ) {
             const [planId] = bound as [string];
+            const lifecycleTypes = new Set([
+              'LIVE_CUTOVER_STARTED',
+              'LIVE_CUTOVER_STOPPED',
+              'PLAN_RESET',
+              'RESET_EXECUTION',
+              'EXECUTION_RESET',
+            ]);
+            const matching = storedEvents
+              .filter((e) => e.plan_id === planId && lifecycleTypes.has(e.event_type))
+              .sort((a, b) => Number(b.created_at_ms) - Number(a.created_at_ms));
+            return { rows: matching.slice(0, 1) };
+          }
+
+          if (
+            normalized.startsWith(
+              'SELECT * FROM pz_execution_events WHERE plan_id = ? AND created_at_ms > ? ORDER BY created_at_ms ASC LIMIT '
+            )
+          ) {
+            const [planId, cursor] = bound as [string, string];
+            const limit = Number(normalized.split('LIMIT ')[1]);
+            const matching = storedEvents
+              .filter((e) => e.plan_id === planId && Number(e.created_at_ms) > Number(cursor))
+              .sort((a, b) => Number(a.created_at_ms) - Number(b.created_at_ms))
+              .slice(0, limit);
+            return { rows: matching };
+          }
+
+          if (
+            normalized.startsWith(
+              'SELECT * FROM pz_execution_events WHERE plan_id = ? ORDER BY created_at_ms DESC LIMIT '
+            )
+          ) {
+            const [planId] = bound as [string];
+            const limit = Number(normalized.split('LIMIT ')[1]);
             const matching = storedEvents
               .filter((e) => e.plan_id === planId)
-              .sort((a, b) => Number(a.created_at_ms) - Number(b.created_at_ms));
+              .sort((a, b) => Number(b.created_at_ms) - Number(a.created_at_ms))
+              .slice(0, limit);
             return { rows: matching };
           }
 
@@ -124,9 +162,15 @@ vi.mock('@forge/sql', () => ({
   },
 }));
 
-import { appendExecutionEvent, verifyExecutionChain } from '../repository';
+import { createHash } from 'crypto';
+import {
+  appendExecutionEvent,
+  getLiveSessionState,
+  listExecutionEvents,
+  verifyExecutionChain,
+} from '../repository';
 
-describe('Forge SQL SHA-256 execution chain integrity', () => {
+describe('Forge SQL SHA-256 execution chain integrity & pagination', () => {
   beforeEach(() => {
     storedEvents.length = 0;
     vi.restoreAllMocks();
@@ -254,5 +298,52 @@ describe('Forge SQL SHA-256 execution chain integrity', () => {
     expect(verification.valid).toBe(false);
     expect(verification.brokenAtEventId).toBe(second.id);
     expect(verification.verifiedCount).toBe(1);
+  });
+
+  it('handles >500 events across listExecutionEvents (latest N), verifyExecutionChain, and getLiveSessionState', async () => {
+    let prev = 'GENESIS';
+    const baseTs = Date.now() - 600_000;
+    for (let i = 1; i <= 520; i++) {
+      const isLast = i === 520;
+      const eventType = isLast ? 'LIVE_CUTOVER_STARTED' : 'TASK_PROGRESS';
+      const idem = `bulk-${i}`;
+      const payloadJson = JSON.stringify(
+        isLast ? { startedAtMs: Date.now() - 120_000 } : { seq: i }
+      );
+      const entryHash = createHash('sha256')
+        .update(`${prev}|${idem}|${eventType}|${payloadJson}`)
+        .digest('hex');
+
+      storedEvents.push({
+        id: `evt-${i}`,
+        plan_id: 'plan-large',
+        idempotency_key: idem,
+        event_type: eventType,
+        issue_key: isLast ? null : 'PZ-1',
+        actor_account_id: 'commander-1',
+        sim_minute_offset: i,
+        payload_json: payloadJson,
+        prev_hash: prev,
+        entry_hash: entryHash,
+        created_at_ms: String(baseTs + i),
+      });
+      prev = entryHash;
+    }
+
+    const recent = await listExecutionEvents('plan-large', 10);
+    expect(recent).toHaveLength(10);
+    expect(recent[0].id).toBe('evt-511');
+    expect(recent[9].id).toBe('evt-520');
+
+    const verification = await verifyExecutionChain('plan-large');
+    expect(verification.valid).toBe(true);
+    expect(verification.totalEvents).toBe(520);
+    expect(verification.verifiedCount).toBe(520);
+    expect(verification.chainHead).toBe(prev);
+
+    const live = await getLiveSessionState('plan-large');
+    expect(live.active).toBe(true);
+    expect(live.startedByAccountId).toBe('commander-1');
+    expect(live.elapsedMinutes).toBeGreaterThanOrEqual(1);
   });
 });

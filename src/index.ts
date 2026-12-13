@@ -15,6 +15,7 @@ import {
 } from './db/repository';
 import {
   addJiraIssueComment,
+  assertProjectPermission,
   assignJiraIssue,
   createBlocksLink,
   createIssuesBulk,
@@ -113,12 +114,34 @@ resolver.define('createOrUpdatePlan', async ({ payload }) => {
     windowMinutes: number;
     rtoMinutes: number;
   };
+  const projectKey = String(input.projectKey ?? '').trim().toUpperCase();
+  const planSlug = String(input.planSlug ?? '').trim().toLowerCase();
+  const name = String(input.name ?? '').trim();
+  const windowMinutes = Math.round(Number(input.windowMinutes));
+  const rtoMinutes = Math.round(Number(input.rtoMinutes));
+
+  if (!projectKey) throw new Error('Project key is required.');
+  if (!/^[a-z0-9][a-z0-9-_]{0,63}$/.test(planSlug)) {
+    throw new Error('Plan slug must be 1-64 characters using lowercase letters, digits, hyphens, or underscores.');
+  }
+  if (!name || name.length > 255) {
+    throw new Error('Plan name must be between 1 and 255 characters.');
+  }
+  if (!Number.isFinite(windowMinutes) || windowMinutes < 1 || windowMinutes > 43_200) {
+    throw new Error('Maintenance window must be between 1 and 43,200 minutes.');
+  }
+  if (!Number.isFinite(rtoMinutes) || rtoMinutes < 1 || rtoMinutes > windowMinutes) {
+    throw new Error('RTO budget must be between 1 minute and the maintenance window cap.');
+  }
+
+  await assertProjectPermission(projectKey, 'EDIT_ISSUES');
+
   return upsertPlanHeader({
-    projectKey: input.projectKey,
-    planSlug: input.planSlug.trim().toLowerCase(),
-    name: input.name.trim(),
-    windowMinutes: Number(input.windowMinutes),
-    rtoMinutes: Number(input.rtoMinutes),
+    projectKey,
+    planSlug,
+    name,
+    windowMinutes,
+    rtoMinutes,
     status: 'READY',
   });
 });
@@ -128,6 +151,9 @@ resolver.define('seedDemoPlan', async ({ payload, context }) => {
     projectKey: string;
     forceNew?: boolean;
   };
+  const cleanProjectKey = String(projectKey ?? '').trim().toUpperCase();
+  if (!cleanProjectKey) throw new Error('Project key is required.');
+  await assertProjectPermission(cleanProjectKey, 'EDIT_ISSUES');
   await applyMigrationsWithRetry(1);
   const seeded = await seedCoreBankingDemoPlan({
     projectKey,
@@ -168,23 +194,31 @@ resolver.define('startLiveCutover', async ({ payload, context }) => {
   const plan = await getPlanById(planId);
   if (!plan) throw new Error(`Plan ${planId} not found.`);
 
-  const startedAtMs = Date.now();
-  await appendExecutionEvent({
-    planId: plan.id,
-    idempotencyKey: `live-start-${plan.id}-${startedAtMs}`,
-    eventType: 'LIVE_CUTOVER_STARTED',
-    issueKey: null,
-    actorAccountId: getActorId(context),
-    simMinuteOffset: 0,
-    payload: {
-      startedAtMs,
-      startedAtIso: new Date(startedAtMs).toISOString(),
-      note: note?.trim() || 'Live wall-clock cutover initiated (T0)',
-    },
-  });
+  await assertProjectPermission(plan.project_key, 'EDIT_ISSUES');
+  if (plan.status === 'ROLLBACK_ACTIVE') {
+    throw new Error('Cannot start live cutover while rollback is active. Reset execution first.');
+  }
+
+  const existingLive = await getLiveSessionState(plan.id);
+  if (!existingLive.active) {
+    const startedAtMs = Date.now();
+    await appendExecutionEvent({
+      planId: plan.id,
+      idempotencyKey: `live-start-${plan.id}-${startedAtMs}`,
+      eventType: 'LIVE_CUTOVER_STARTED',
+      issueKey: null,
+      actorAccountId: getActorId(context),
+      simMinuteOffset: 0,
+      payload: {
+        startedAtMs,
+        startedAtIso: new Date(startedAtMs).toISOString(),
+        note: note?.trim() || 'Live wall-clock cutover initiated (T0)',
+      },
+    });
+  }
 
   const [bundle, events] = await Promise.all([
-    evaluatePlanWithLiveSession({ plan, currentTimeMin: 0 }),
+    evaluatePlanWithLiveSession({ plan }),
     listExecutionEvents(plan.id, 100),
   ]);
   return { ...bundle, events };
@@ -195,26 +229,28 @@ resolver.define('stopLiveCutover', async ({ payload, context }) => {
   const plan = await getPlanById(planId);
   if (!plan) throw new Error(`Plan ${planId} not found.`);
 
-  const liveSession = await getLiveSessionState(plan.id);
-  const stoppedAtMs = Date.now();
-  const finalElapsedMinutes = liveSession.active
-    ? liveSession.elapsedMinutes
-    : 0;
+  await assertProjectPermission(plan.project_key, 'EDIT_ISSUES');
 
-  await appendExecutionEvent({
-    planId: plan.id,
-    idempotencyKey: `live-stop-${plan.id}-${stoppedAtMs}`,
-    eventType: 'LIVE_CUTOVER_STOPPED',
-    issueKey: null,
-    actorAccountId: getActorId(context),
-    simMinuteOffset: finalElapsedMinutes,
-    payload: {
-      stoppedAtMs,
-      stoppedAtIso: new Date(stoppedAtMs).toISOString(),
-      finalElapsedMinutes,
-      reason: reason?.trim() || 'Live cutover session ended by commander',
-    },
-  });
+  const liveSession = await getLiveSessionState(plan.id);
+  const finalElapsedMinutes = liveSession.active ? liveSession.elapsedMinutes : 0;
+
+  if (liveSession.active) {
+    const stoppedAtMs = Date.now();
+    await appendExecutionEvent({
+      planId: plan.id,
+      idempotencyKey: `live-stop-${plan.id}-${stoppedAtMs}`,
+      eventType: 'LIVE_CUTOVER_STOPPED',
+      issueKey: null,
+      actorAccountId: getActorId(context),
+      simMinuteOffset: finalElapsedMinutes,
+      payload: {
+        stoppedAtMs,
+        stoppedAtIso: new Date(stoppedAtMs).toISOString(),
+        finalElapsedMinutes,
+        reason: reason?.trim() || 'Live cutover session ended by commander',
+      },
+    });
+  }
 
   const [bundle, events] = await Promise.all([
     evaluatePlanWithLiveSession({ plan, currentTimeMin: finalElapsedMinutes }),
@@ -347,8 +383,15 @@ resolver.define('recordTaskSlip', async ({ payload, context }) => {
     currentTimeMin?: number;
     reason?: string;
   };
+  const cleanIssueKey = String(issueKey ?? '').trim().toUpperCase();
+  const safeSlip = Math.round(Number(reportedSlipMin));
+  if (!cleanIssueKey) throw new Error('Issue key is required.');
+  if (!Number.isFinite(safeSlip) || safeSlip < 0 || safeSlip > 10_080) {
+    throw new Error('Reported slip must be between 0 and 10,080 minutes.');
+  }
   const plan = await getPlanById(planId);
   if (!plan) throw new Error(`Plan ${planId} not found.`);
+  await assertProjectPermission(plan.project_key, 'EDIT_ISSUES');
 
   const liveSession = await getLiveSessionState(plan.id);
   const effectiveTimeMin =
@@ -385,6 +428,8 @@ resolver.define('triggerAbortRollback', async ({ payload, context }) => {
   const plan = await getPlanById(planId);
   if (!plan) throw new Error(`Plan ${planId} not found.`);
 
+  await assertProjectPermission(plan.project_key, 'EDIT_ISSUES');
+
   const liveSession = await getLiveSessionState(plan.id);
   const effectiveTimeMin =
     typeof currentTimeMin === 'number'
@@ -393,19 +438,21 @@ resolver.define('triggerAbortRollback', async ({ payload, context }) => {
         ? liveSession.elapsedMinutes
         : 0;
 
-  await updatePlanLifecycle(plan.id, {
-    status: 'ROLLBACK_ACTIVE',
-    abortedAtMs: Date.now(),
-  });
+  if (plan.status !== 'ROLLBACK_ACTIVE') {
+    await updatePlanLifecycle(plan.id, {
+      status: 'ROLLBACK_ACTIVE',
+      abortedAtMs: Date.now(),
+    });
 
-  await appendExecutionEvent({
-    planId: plan.id,
-    idempotencyKey: `abort-${plan.id}-${Date.now()}`,
-    eventType: 'ABORT_ROLLBACK_TRIGGERED',
-    actorAccountId: getActorId(context),
-    simMinuteOffset: effectiveTimeMin,
-    payload: { reason },
-  });
+    await appendExecutionEvent({
+      planId: plan.id,
+      idempotencyKey: `abort-${plan.id}-${Date.now()}`,
+      eventType: 'ABORT_ROLLBACK_TRIGGERED',
+      actorAccountId: getActorId(context),
+      simMinuteOffset: effectiveTimeMin,
+      payload: { reason: reason?.trim() || 'Commander triggered abort and rollback' },
+    });
+  }
 
   const refreshedPlan = (await getPlanById(plan.id))!;
   const [bundle, events] = await Promise.all([
@@ -419,6 +466,7 @@ resolver.define('resetPlanExecution', async ({ payload, context }) => {
   const { planId } = payload as { planId: string };
   const plan = await getPlanById(planId);
   if (!plan) throw new Error(`Plan ${planId} not found.`);
+  await assertProjectPermission(plan.project_key, 'EDIT_ISSUES');
 
   const currentBundle = await loadAndEvaluatePlan({ plan, currentTimeMin: 0 });
   const nonTodoKeys = currentBundle.tasks
@@ -462,27 +510,31 @@ resolver.define('calibrateFromActuals', async ({ payload, context }) => {
   const { planId } = payload as { planId: string };
   const plan = await getPlanById(planId);
   if (!plan) throw new Error(`Plan ${planId} not found.`);
+  await assertProjectPermission(plan.project_key, 'EDIT_ISSUES');
 
   const bundle = await loadAndEvaluatePlan({ plan });
-  const updatedKeys: Array<{ key: string; oldMin: number; newMin: number }> = [];
+  const candidates = bundle.tasks
+    .filter(
+      (t) =>
+        t.status === 'DONE' &&
+        t.actualStartMin !== null &&
+        t.actualStartMin !== undefined &&
+        t.actualEndMin !== null &&
+        t.actualEndMin !== undefined
+    )
+    .map((t) => ({
+      key: t.key,
+      oldMin: t.plannedMinutes,
+      newMin: Math.max(1, t.actualEndMin! - t.actualStartMin!),
+    }))
+    .filter((item) => item.newMin !== item.oldMin);
 
-  for (const t of bundle.tasks) {
-    if (
-      t.status === 'DONE' &&
-      t.actualStartMin !== null &&
-      t.actualStartMin !== undefined &&
-      t.actualEndMin !== null &&
-      t.actualEndMin !== undefined
-    ) {
-      const actualDur = Math.max(1, t.actualEndMin - t.actualStartMin);
-      if (actualDur !== t.plannedMinutes) {
-        const raw = await getIssueOpsProperty(t.key);
-        const cur = parsePointZeroOps(raw) ?? defaultOpsProperty(plan.plan_slug);
-        await setIssueOpsProperty(t.key, { ...cur, plannedMinutes: actualDur });
-        updatedKeys.push({ key: t.key, oldMin: t.plannedMinutes, newMin: actualDur });
-      }
-    }
-  }
+  const updatedKeys = await runInBatches(candidates, 5, async (item) => {
+    const raw = await getIssueOpsProperty(item.key);
+    const cur = parsePointZeroOps(raw) ?? defaultOpsProperty(plan.plan_slug);
+    await setIssueOpsProperty(item.key, { ...cur, plannedMinutes: item.newMin });
+    return item;
+  });
 
   await appendExecutionEvent({
     planId: plan.id,
