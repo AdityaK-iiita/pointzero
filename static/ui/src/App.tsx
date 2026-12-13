@@ -1131,6 +1131,12 @@ export default function App() {
           )}
 
           {activeTab === 'WHAT_IF' && (
+          <>
+            <PnrTimelineBar
+                            bundle={displayBundle}
+                            currentTimeMin={currentTimeMin}
+                            isSimulating={Boolean(simBundle)}
+                          />
             <WhatIfSimulator
               tasks={bundle.tasks}
               baseline={bundle}
@@ -1143,9 +1149,26 @@ export default function App() {
               onCommitSlip={(key, delay) => void handleRecordSlip(key, delay, true)}
               onClear={clearSimulation}
             />
+          </>
           )}
 
           {activeTab === 'LAB' && (
+          <>
+            <LiveWarRoomBar
+                            liveSession={bundle.liveSession}
+                            autoSyncEnabled={autoSyncEnabled}
+                            isBackgroundSyncing={isBackgroundSyncing}
+                            lastSyncedAtMs={lastSyncedAtMs}
+                            dryRunOverrideActive={Boolean(bundle.liveSession?.active && dryRunClockOverride)}
+                            busy={Boolean(busyAction)}
+                            onStartLive={handleStartLiveCutover}
+                            onStopLive={handleStopLiveCutover}
+                            onToggleAutoSync={setAutoSyncEnabled}
+                            onReturnToLiveClock={() => {
+                              setDryRunClockOverride(false);
+                              void refreshEvaluation(bundle.plan.id, undefined);
+                            }}
+                          />
             <section className="pz-lab-drawer">
               <div className="pz-lab-group">
                 <span className="pz-lab-label">Dry-Run Clock</span>
@@ -1246,6 +1269,7 @@ export default function App() {
                 </button>
               </div>
             </section>
+          </>
           )}
 
           {activeTab === 'AUDIT' && (
