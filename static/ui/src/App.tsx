@@ -68,6 +68,52 @@ export default function App() {
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'DAG' | 'WHAT_IF' | 'LOAD' | 'MATRIX' | 'LAB' | 'AUDIT'>('DAG');
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    const syncTabFromPathname = (pathname: string) => {
+      const seg = pathname.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
+      if (seg === 'what-if' || seg === 'whatif') {
+        setActiveTab('WHAT_IF');
+      } else if (seg === 'load' || seg === 'responder-load') {
+        setActiveTab('LOAD');
+      } else if (seg === 'matrix' || seg === 'runbook-matrix') {
+        setActiveTab('MATRIX');
+      } else if (seg === 'lab' || seg === 'controls') {
+        setActiveTab('LAB');
+      } else if (seg === 'audit' || seg === 'audit-evidence') {
+        setActiveTab('AUDIT');
+        void handleExportAudit();
+      } else if (seg === 'dag' || seg === 'dependency-dag') {
+        setActiveTab('DAG');
+      }
+    };
+
+    view
+      .createHistory()
+      .then((history) => {
+        if (history?.location?.pathname) {
+          syncTabFromPathname(history.location.pathname);
+        }
+        if (typeof history?.listen === 'function') {
+          const stop = history.listen((loc: { pathname?: string } | string) => {
+            const p = typeof loc === 'string' ? loc : loc?.pathname;
+            if (p) syncTabFromPathname(p);
+          });
+          if (typeof stop === 'function') unlisten = stop;
+        }
+      })
+      .catch(() => {
+        if (typeof window !== 'undefined' && window.location?.pathname) {
+          syncTabFromPathname(window.location.pathname);
+        }
+      });
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [auditReport, setAuditReport] = useState<AuditReportResponse | null>(null);
@@ -930,113 +976,6 @@ export default function App() {
             isSimulating={Boolean(simBundle)}
           />
 
-          {/* Left Sidebar Navigation + Main Workspace Shell */}
-          <div className="pz-workspace-shell">
-            <aside className="pz-sidebar" aria-label="PointZero Sections">
-              <div className="pz-sidebar-title">PointZero</div>
-              <nav className="pz-sidebar-nav">
-                <button
-                  type="button"
-                  className={activeTab === 'DAG' ? 'pz-nav-item active' : 'pz-nav-item'}
-                  onClick={() => setActiveTab('DAG')}
-                >
-                  <span>Dependency DAG</span>
-                  <span className="pz-nav-meta">{displayBundle.tasks.length}</span>
-                </button>
-                <button
-                  type="button"
-                  className={activeTab === 'WHAT_IF' ? 'pz-nav-item active' : 'pz-nav-item'}
-                  onClick={() => setActiveTab('WHAT_IF')}
-                >
-                  <span>What-If Lab</span>
-                  {simBundle && <span className="pz-tab-badge">SIM</span>}
-                </button>
-                <button
-                  type="button"
-                  className={activeTab === 'LOAD' ? 'pz-nav-item active' : 'pz-nav-item'}
-                  onClick={() => setActiveTab('LOAD')}
-                >
-                  <span>Responder Load</span>
-                  {conflictCount > 0 && (
-                    <span className="pz-tab-badge">{conflictCount}</span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className={activeTab === 'MATRIX' ? 'pz-nav-item active' : 'pz-nav-item'}
-                  onClick={() => setActiveTab('MATRIX')}
-                >
-                  <span>Runbook Matrix</span>
-                </button>
-                <button
-                  type="button"
-                  className={activeTab === 'LAB' ? 'pz-nav-item active' : 'pz-nav-item'}
-                  onClick={() => setActiveTab('LAB')}
-                >
-                  <span>
-                    {labHasActiveState && <span className="pz-live-dot" />} Lab &amp; Controls
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className={activeTab === 'AUDIT' ? 'pz-nav-item active' : 'pz-nav-item'}
-                  onClick={handleExportAudit}
-                >
-                  <span>Audit Evidence</span>
-                </button>
-              </nav>
-
-              <div className="pz-sidebar-divider" />
-
-              <div className="pz-sidebar-actions">
-                {hasCycle && (
-                  <button
-                    type="button"
-                    className="pz-btn pz-btn-success pz-btn-sm pz-sidebar-btn"
-                    onClick={handleToggleCycleTest}
-                    disabled={Boolean(busyAction)}
-                  >
-                    Remove Circular Link
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="pz-btn pz-btn-danger pz-btn-sm pz-sidebar-btn"
-                  onClick={() =>
-                    setGuardrail({
-                      kind: 'ABORT_ROLLBACK',
-                      activeRollbackKeys: displayBundle.evaluation.rollback?.activeRollbackKeys ?? [],
-                      rollbackDuration: displayBundle.evaluation.rollback?.rollbackDuration ?? 0,
-                      currentTimeMin,
-                    })
-                  }
-                  disabled={Boolean(busyAction)}
-                >
-                  Abort Cutover
-                </button>
-                <button
-                  type="button"
-                  className="pz-btn pz-btn-sm pz-sidebar-btn"
-                  onClick={() => {
-                    const keys = displayBundle.evaluation.rollback?.irreversibleActiveKeys ?? [];
-                    const targetTask =
-                      displayBundle.tasks.find((t) => keys.includes(t.key)) ??
-                      displayBundle.tasks[0];
-                    if (targetTask) {
-                      setGuardrail({
-                        kind: 'IRREVERSIBLE_START',
-                        task: targetTask,
-                      });
-                    }
-                  }}
-                  disabled={Boolean(busyAction)}
-                >
-                  Cross / Lock PNR
-                </button>
-              </div>
-            </aside>
-
-            <div className="pz-main-pane">
           <div className="pz-subbar">
             <div className="pz-tabs">
               <button
@@ -1111,8 +1050,6 @@ export default function App() {
               >
                 Abort &amp; Rollback
               </button>
-            </div>
-          </div>
 
           {/* Primary Views + Shared Right-Hand Task Inspector */}
           {(activeTab === 'DAG' || activeTab === 'LOAD') && (
@@ -1291,8 +1228,8 @@ export default function App() {
                 >
                   +15m
                 </button>
-              </div>
 
+              </div>
               <div className="pz-lab-divider" />
 
               <div className="pz-lab-group">
@@ -1325,8 +1262,8 @@ export default function App() {
                 >
                   Calibrate from Actuals
                 </button>
-              </div>
 
+              </div>
               <div className="pz-lab-divider" />
 
               <div className="pz-lab-group">

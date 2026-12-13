@@ -6,6 +6,19 @@ modules:
       resolver:
         function: pz-resolver
       layout: blank
+      pages:
+        - title: Dependency DAG
+          route: dag
+        - title: What-If Lab
+          route: what-if
+        - title: Responder Load
+          route: load
+        - title: Runbook Matrix
+          route: matrix
+        - title: Lab & Controls
+          route: lab
+        - title: Audit Evidence
+          route: audit
 
   jira:projectPage:
     - key: pz-project-command
