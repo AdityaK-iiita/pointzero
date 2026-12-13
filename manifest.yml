@@ -1,0 +1,227 @@
+modules:
+  jira:globalPage:
+    - key: pz-command-center
+      title: PointZero
+      resource: main-ui
+      resolver:
+        function: pz-resolver
+      layout: blank
+
+  jira:projectPage:
+    - key: pz-project-command
+      title: PointZero
+      resource: main-ui
+      resolver:
+        function: pz-resolver
+
+  jira:issuePanel:
+    - key: pz-issue-ops-panel
+      title: PointZero
+      resource: main-ui
+      resolver:
+        function: pz-resolver
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  jira:entityProperty:
+    - key: pointzero-ops-property
+      entityType: issue
+      propertyKey: pointzero_ops
+      values:
+        - path: planSlug
+          type: string
+          searchAlias: pzPlanSlug
+        - path: phase
+          type: string
+          searchAlias: pzPhase
+        - path: reversibility
+          type: string
+          searchAlias: pzReversibility
+        - path: plannedMinutes
+          type: number
+          searchAlias: pzPlannedMinutes
+
+  sql:
+    - key: main
+      engine: mysql
+
+  consumer:
+    - key: pz-migration-consumer
+      queue: pz-migrations
+      resolver:
+        function: pz-run-migrations
+        method: runMigrations
+
+  trigger:
+    - key: pz-lifecycle-trigger
+      function: pz-enqueue-migrations
+      events:
+        - avi:forge:installed:app
+        - avi:forge:upgraded:app
+    - key: pz-guardrail-trigger
+      function: pz-guardrail-handler
+      events:
+        - avi:jira:created:issuelink
+        - avi:jira:updated:issue
+
+  scheduledTrigger:
+    - key: pz-migration-safety-net
+      function: pz-enqueue-migrations
+      interval: hour
+
+  rovo:mcp:
+    - key: pz-dependency-mcp
+      name: PointZero MCP
+      tools:
+        - pz-action-list-plans
+        - pz-action-evaluate-plan
+        - pz-action-simulate-slip
+        - pz-action-audit-brief
+
+  rovo:agent:
+    - key: pz-cutover-commander
+      name: PointZero
+      description: Helps release and SRE teams evaluate cutover feasibility, maintenance windows, RTO outage budgets, Point of No Return rollback deadlines, and SHA-256 audit trails in Jira.
+      prompt: >
+        You are PointZero, a deterministic Cutover & Release Control Room assistant for Jira.
+        Always call List PointZero Cutover Plans, Evaluate Cutover Plan Feasibility, Simulate Cutover Plan Slip, or Get Executive Brief and Audit Chain to ground answers in live plan telemetry.
+        Cite exact Jira issue keys, maintenance window margins, RTO outage minutes, Point of No Return deadlines, and responder conflicts from tool output.
+      conversationStarters:
+        - Evaluate feasibility, RTO margin, and Point of No Return for the active cutover plan
+        - Simulate a +30 minute slip on the critical path and check rollback impact
+        - List active cutover plans and highlight any responder bottlenecks
+        - Summarize the Go/No-Go brief and SHA-256 audit chain for this cutover
+      actions:
+        - pz-action-list-plans
+        - pz-action-evaluate-plan
+        - pz-action-simulate-slip
+        - pz-action-audit-brief
+  action:
+
+
+
+
+    - key: pz-action-list-plans
+      name: List PointZero Cutover Plans
+      function: pz-rovo-list-plans
+      actionVerb: GET
+      description: Lists all active PointZero cutover plans in Jira with their slugs, projects, maintenance window caps, and RTO targets.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: Optional Jira project key to filter plans.
+
+    - key: pz-action-evaluate-plan
+      name: Evaluate Cutover Plan Feasibility
+      function: pz-rovo-evaluate-plan
+      actionVerb: GET
+      description: Runs the deterministic Serial-SGS RCPS and Dual PNR engine against live Jira issues to check maintenance window feasibility, RTO outage, responder bottlenecks, and rollback deadlines.
+      inputs:
+        planSlug:
+          title: Plan Slug
+          type: string
+          required: false
+          description: Optional plan slug (defaults to the most recent plan).
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: Optional Jira project key.
+        currentTimeMin:
+          title: Current Simulation Clock Minute
+          type: number
+          required: false
+          description: Elapsed cutover minutes (defaults to 0).
+
+    - key: pz-action-simulate-slip
+      name: Simulate Cutover Plan Slip
+      function: pz-rovo-simulate-slip
+      actionVerb: GET
+      description: Non-destructively simulates a minute delay on a specific Jira task or template ID (e.g. T4) and returns the resulting RTO, maintenance window, and PNR rollback impact without modifying Jira.
+      inputs:
+        taskKey:
+          title: Task Key or Template ID
+          type: string
+          required: true
+          description: Jira issue key (e.g. PROJ-4) or template ID (e.g. T4).
+        delayMinutes:
+          title: Delay in Minutes
+          type: number
+          required: true
+          description: Simulated slip duration in minutes (e.g. 30).
+        planSlug:
+          title: Plan Slug
+          type: string
+          required: false
+          description: Optional plan slug.
+        currentTimeMin:
+          title: Current Simulation Clock Minute
+          type: number
+          required: false
+          description: Elapsed cutover minutes (defaults to 0).
+
+    - key: pz-action-audit-brief
+      name: Get Executive Brief and Audit Chain
+      function: pz-rovo-audit-brief
+      actionVerb: GET
+      description: Fetches live deterministic cutover feasibility combined with the SHA-256 tamper-evident execution event trail for executive Go/No-Go or post-incident briefings.
+      inputs:
+        planSlug:
+          title: Plan Slug
+          type: string
+          required: false
+          description: Optional plan slug.
+        currentTimeMin:
+          title: Current Simulation Clock Minute
+          type: number
+          required: false
+          description: Elapsed cutover minutes (defaults to 0).
+
+  function:
+    - key: pz-resolver
+      handler: index.handler
+    - key: pz-enqueue-migrations
+      handler: db/migrations.enqueueMigrations
+    - key: pz-run-migrations
+      handler: db/migrations.runMigrations
+      timeoutSeconds: 900
+    - key: pz-guardrail-handler
+      handler: jira/guardrailTriggers.handleDependencyGuardrailEvent
+    - key: pz-rovo-list-plans
+      handler: rovo/actions.listCutoverPlansAction
+    - key: pz-rovo-evaluate-plan
+      handler: rovo/actions.evaluatePlanAction
+    - key: pz-rovo-simulate-slip
+      handler: rovo/actions.simulateSlipAction
+    - key: pz-rovo-audit-brief
+      handler: rovo/actions.getAuditBriefAction
+
+resources:
+  - key: main-ui
+    path: static/ui/dist
+    tunnel:
+      port: 3000
+
+permissions:
+  content:
+    styles:
+      - 'unsafe-inline'
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - storage:app
+
+app:
+  rovo:
+    tag: pz-suite
+    description: Deterministic cutover scheduling, Point of No Return guardrails, and audit trail for Jira.
+    keywords:
+      - jira
+      - devops
+      - risk
+      - sre
+  runtime:
+    name: nodejs24.x
+  id: ari:cloud:ecosystem::app/3bc8a6e1-2f76-41b4-8dca-25f059aba61f
