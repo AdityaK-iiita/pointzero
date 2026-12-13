@@ -976,51 +976,6 @@ export default function App() {
             isSimulating={Boolean(simBundle)}
           />
 
-          <div className="pz-subbar">
-            <div className="pz-tabs">
-              <button
-                className={activeTab === 'DAG' ? 'tab active' : 'tab'}
-                onClick={() => setActiveTab('DAG')}
-              >
-                Dependency DAG ({displayBundle.tasks.length})
-              </button>
-              <button
-                className={activeTab === 'WHAT_IF' ? 'tab active' : 'tab'}
-                onClick={() => setActiveTab('WHAT_IF')}
-              >
-                What-If Lab
-                {simBundle && <span className="pz-tab-badge">SIM</span>}
-              </button>
-              <button
-                className={activeTab === 'LOAD' ? 'tab active' : 'tab'}
-                onClick={() => setActiveTab('LOAD')}
-              >
-                Responder Load
-                {conflictCount > 0 && (
-                  <span className="pz-tab-badge">{conflictCount}</span>
-                )}
-              </button>
-              <button
-                className={activeTab === 'MATRIX' ? 'tab active' : 'tab'}
-                onClick={() => setActiveTab('MATRIX')}
-              >
-                Runbook Matrix
-              </button>
-              <button
-                className={activeTab === 'LAB' ? 'tab active' : 'tab'}
-                onClick={() => setActiveTab('LAB')}
-              >
-                {labHasActiveState && <span className="pz-live-dot" />}
-                Lab &amp; Controls
-              </button>
-              <button
-                className={activeTab === 'AUDIT' ? 'tab active' : 'tab'}
-                onClick={handleExportAudit}
-              >
-                Audit Evidence
-              </button>
-            </div>
-
             <div className="pz-ops-actions">
               {hasCycle && (
                 <button
@@ -1032,7 +987,6 @@ export default function App() {
                 </button>
               )}
             </div>
-          </div>
               <button
                 className="pz-btn pz-btn-danger"
                 onClick={() =>
@@ -1052,17 +1006,114 @@ export default function App() {
               </button>
 
           {/* Primary Views + Shared Right-Hand Task Inspector */}
-          {(activeTab === 'DAG' || activeTab === 'LOAD') && (
+          {activeTab === 'DAG' && (
             <div className="pz-workspace">
-              {activeTab === 'DAG' ? (
-                <TopologicalDag
+              <TopologicalDag
                   tasks={displayBundle.tasks}
                   evaluation={displayBundle.evaluation}
                   selectedKey={selectedKey}
                   onSelectTask={setSelectedKey}
                 />
-              ) : (
-                <ResponderLoadStrip
+
+
+              {selectedTask && (
+                <aside className="pz-inspector">
+                  <div className="pz-inspector-head">
+                    <div className="pz-inspector-title-row">
+                      <h3>{selectedTask.key}</h3>
+                      <button
+                        type="button"
+                        className="pz-link-btn"
+                        onClick={() => openIssueInJira(selectedTask.key)}
+                      >
+                        Open in Jira ↗
+                      </button>
+                    </div>
+                    <button className="pz-close" onClick={() => setSelectedKey(null)}>
+                      ×
+                    </button>
+                  </div>
+                  <p className="pz-inspector-summary">{selectedTask.summary}</p>
+
+                  <dl className="pz-meta-list">
+                    <dt>Phase</dt>
+                    <dd>{selectedTask.phase}</dd>
+                    <dt>Owner</dt>
+                    <dd>{selectedTask.ownerName ?? 'Unassigned'}</dd>
+                    <dt>Duration</dt>
+                    <dd>
+                      {selectedTask.plannedMinutes}m
+                      {selectedTask.reportedSlipMin ? ` (+${selectedTask.reportedSlipMin}m slip)` : ''}
+                    </dd>
+                    <dt>Reversibility</dt>
+                    <dd>{selectedTask.reversibility}</dd>
+                    <dt>Service Impact</dt>
+                    <dd>{selectedTask.consumesRto ? 'Offline (Consumes RTO)' : 'Online'}</dd>
+                    <dt>Blocked By</dt>
+                    <dd>{selectedTask.predecessors.join(', ') || 'None'}</dd>
+                    <dt>Rollback Path</dt>
+                    <dd>{selectedTask.rollbackKeys.join(', ') || 'None'}</dd>
+                  </dl>
+
+                  <div className="pz-inspector-actions">
+                    <div className="pz-action-label">Update Jira Status (t={currentTimeMin}m)</div>
+                    <div className="pz-btn-group">
+                      <button
+                        className="pz-btn"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => requestTransition(selectedTask.key, 'TODO')}
+                      >
+                        To Do
+                      </button>
+                      <button
+                        className="pz-btn pz-btn-primary"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => requestTransition(selectedTask.key, 'IN_PROGRESS')}
+                      >
+                        Start
+                      </button>
+                      <button
+                        className="pz-btn pz-btn-success"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => requestTransition(selectedTask.key, 'DONE')}
+                      >
+                        Done
+                      </button>
+                    </div>
+
+                    <div className="pz-action-label">Log Live Slip Variance</div>
+                    <div className="pz-btn-group">
+                      <button
+                        className="pz-btn"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => handleRecordSlip(selectedTask.key, 15)}
+                      >
+                        +15m
+                      </button>
+                      <button
+                        className="pz-btn pz-btn-danger"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => handleRecordSlip(selectedTask.key, 30)}
+                      >
+                        +30m
+                      </button>
+                      <button
+                        className="pz-btn"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => handleRecordSlip(selectedTask.key, 0, true)}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                </aside>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'LOAD' && (
+            <div className="pz-workspace">
+              <ResponderLoadStrip
                   bundle={displayBundle}
                   assignableUsers={assignableUsers}
                   selectedKey={selectedKey}
@@ -1070,7 +1121,7 @@ export default function App() {
                   onSelectTask={setSelectedKey}
                   onResolveConflict={handleResolveConflict}
                 />
-              )}
+
 
               {selectedTask && (
                 <aside className="pz-inspector">
