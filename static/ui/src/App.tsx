@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { router, view } from '@forge/bridge';
 import { invoke } from './bridge';
 import { AddTaskModal } from './components/AddTaskModal';
@@ -137,6 +137,18 @@ export default function App() {
       .catch((e) => setErrorMsg(e instanceof Error ? e.message : 'Failed to load plans'));
   }, [selectedProject, ctx]);
 
+  const evalGenerationRef = useRef<number>(0);
+  const bgSyncInFlightRef = useRef<boolean>(false);
+  const activePlanIdRef = useRef(activePlanId);
+  activePlanIdRef.current = activePlanId;
+
+  // Any in-flight mutation invalidates older background auto-sync polls
+  useEffect(() => {
+    if (busyAction && busyAction !== 'loading') {
+      evalGenerationRef.current += 1;
+    }
+  }, [busyAction]);
+
   const refreshEvaluation = async (
     planId = activePlanId,
     timeMin?: number,
@@ -144,8 +156,15 @@ export default function App() {
   ) => {
     if (!planId) return;
     const isSilent = Boolean(options?.silent);
+    if (isSilent && bgSyncInFlightRef.current) return;
+
+    const requestGen = isSilent
+      ? evalGenerationRef.current
+      : ++evalGenerationRef.current;
+
     try {
       if (isSilent) {
+        bgSyncInFlightRef.current = true;
         setIsBackgroundSyncing(true);
       } else {
         setBusyAction('loading');
@@ -156,13 +175,20 @@ export default function App() {
         planId,
         currentTimeMin: timeMin,
       });
+      if (
+        requestGen !== evalGenerationRef.current ||
+        activePlanIdRef.current !== planId
+      ) {
+        return;
+      }
       applyReturnedBundle(data);
     } catch (e) {
-      if (!isSilent) {
+      if (!isSilent && requestGen === evalGenerationRef.current) {
         setErrorMsg(e instanceof Error ? e.message : 'Evaluation failed');
       }
     } finally {
       if (isSilent) {
+        bgSyncInFlightRef.current = false;
         setIsBackgroundSyncing(false);
       } else {
         setBusyAction(null);
@@ -183,6 +209,7 @@ export default function App() {
     if (!isLiveActive || !autoSyncEnabled || !activePlanId) return;
     const id = window.setInterval(() => {
       if (
+        bgSyncInFlightRef.current ||
         busyAction ||
         simBundle ||
         guardrail ||
@@ -547,16 +574,7 @@ export default function App() {
     }
   };
 
-  const handleConfirmGuardrail = (reason: string) => {
-    if (!guardrail) return;
-    if (guardrail.kind === 'ABORT_ROLLBACK') {
-      void executeAbortRollback(reason);
-    } else {
-      void executeTransition(guardrail.task.key, 'IN_PROGRESS', reason);
-    }
-  };
-
-  const handleReset = async () => {
+  const executeReset = async () => {
     if (!bundle) return;
     try {
       setBusyAction('reset');
@@ -567,12 +585,35 @@ export default function App() {
       });
       applyReturnedBundle(updated);
       setCurrentTimeMin(0);
+      setGuardrail(null);
       setToastMsg('Reset all plan tasks to To Do and cleared simulation clock.');
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Reset failed');
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const handleConfirmGuardrail = (reason: string) => {
+    if (!guardrail) return;
+    if (guardrail.kind === 'ABORT_ROLLBACK') {
+      void executeAbortRollback(reason);
+    } else if (guardrail.kind === 'RESET_EXECUTION') {
+      void executeReset();
+    } else {
+      void executeTransition(guardrail.task.key, 'IN_PROGRESS', reason);
+    }
+  };
+
+  const handleReset = () => {
+    if (!bundle) return;
+    const nonTodoCount = bundle.tasks.filter((t) => t.status !== 'TODO').length;
+    setGuardrail({
+      kind: 'RESET_EXECUTION',
+      planName: bundle.plan.name,
+      nonTodoCount,
+      isLiveActive: Boolean(bundle.liveSession?.active),
+    });
   };
 
   const handleStartLiveCutover = async () => {

@@ -16,6 +16,12 @@ export type GuardrailRequest =
       activeRollbackKeys: string[];
       rollbackDuration: number;
       currentTimeMin: number;
+    }
+  | {
+      kind: 'RESET_EXECUTION';
+      planName: string;
+      nonTodoCount: number;
+      isLiveActive: boolean;
     };
 
 interface Props {
@@ -52,10 +58,17 @@ export const PnrGuardrailModal: React.FC<Props> = ({
 
   const isIrrev = request.kind === 'IRREVERSIBLE_START';
   const isAbort = request.kind === 'ABORT_ROLLBACK';
-  const requiredPhrase = isIrrev ? 'CONFIRM PNR' : isAbort ? 'CONFIRM ABORT' : null;
+  const isReset = request.kind === 'RESET_EXECUTION';
+  const requiredPhrase = isIrrev
+    ? 'CONFIRM PNR'
+    : isAbort
+      ? 'CONFIRM ABORT'
+      : isReset
+        ? 'CONFIRM RESET'
+        : null;
   const phraseValid =
     !requiredPhrase || confirmPhrase.trim().toUpperCase() === requiredPhrase;
-  const reasonValid = reason.trim().length >= 6;
+  const reasonValid = isReset || reason.trim().length >= 6;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -66,13 +79,17 @@ export const PnrGuardrailModal: React.FC<Props> = ({
   return (
     <div className="pz-modal-backdrop" role="dialog" aria-modal="true">
       <form className="pz-modal" onSubmit={submit}>
-        <div className={`pz-modal-head ${isIrrev || isAbort ? 'danger' : 'warning'}`}>
+        <div
+          className={`pz-modal-head ${isIrrev || isAbort || isReset ? 'danger' : 'warning'}`}
+        >
           <h3>
             {isIrrev
               ? `Structural PNR Lock — ${request.task.key}`
               : isAbort
                 ? 'Confirm Abort & Rollback Activation'
-                : `Dependency Guardrail — ${request.task.key}`}
+                : isReset
+                  ? 'Confirm Full Cutover Execution Reset'
+                  : `Dependency Guardrail — ${request.task.key}`}
           </h3>
         </div>
 
@@ -106,10 +123,25 @@ export const PnrGuardrailModal: React.FC<Props> = ({
             </p>
           )}
 
+          {isReset && (
+            <p>
+              Resetting <strong>{request.planName}</strong> will transition{' '}
+              <strong>{request.nonTodoCount}</strong> non-To-Do Jira issue(s) back to{' '}
+              <code>To Do</code>, clear all recorded task actuals/slips, reset plan status to{' '}
+              <code>READY</code>
+              {request.isLiveActive ? ', and end the active Live T0 war-room session' : ''}.
+              The SHA-256 audit history remains preserved.
+            </p>
+          )}
+
           {requiredPhrase && (
             <label className="pz-modal-field">
               Type <code>{requiredPhrase}</code> to{' '}
-              {isIrrev ? 'unlock irreversible transition' : 'confirm rollback activation'}
+              {isIrrev
+                ? 'unlock irreversible transition'
+                : isAbort
+                  ? 'confirm rollback activation'
+                  : 'reset cutover execution'}
               <input
                 value={confirmPhrase}
                 onChange={(e) => setConfirmPhrase(e.target.value)}
@@ -119,19 +151,21 @@ export const PnrGuardrailModal: React.FC<Props> = ({
             </label>
           )}
 
-          <label className="pz-modal-field">
-            Operator Justification (written to tamper-evident audit log)
-            <textarea
-              rows={3}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder={
-                isAbort
-                  ? 'e.g., T4 delta sync slipped +30m; aborting before t=95m PNR to protect 110m RTO'
-                  : 'e.g., Change Advisory Board approved irreversible decommission after ledger verification'
-              }
-            />
-          </label>
+          {!isReset && (
+            <label className="pz-modal-field">
+              Operator Justification (written to tamper-evident audit log)
+              <textarea
+                rows={3}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder={
+                  isAbort
+                    ? 'e.g., T4 delta sync slipped +30m; aborting before t=95m PNR to protect 110m RTO'
+                    : 'e.g., Change Advisory Board approved irreversible decommission after ledger verification'
+                }
+              />
+            </label>
+          )}
         </div>
 
         <div className="pz-modal-foot">
@@ -145,7 +179,7 @@ export const PnrGuardrailModal: React.FC<Props> = ({
           </button>
           <button
             type="submit"
-            className={`pz-btn ${isIrrev || isAbort ? 'pz-btn-danger' : 'pz-btn-primary'}`}
+            className={`pz-btn ${isIrrev || isAbort || isReset ? 'pz-btn-danger' : 'pz-btn-primary'}`}
             disabled={busy || !phraseValid || !reasonValid}
           >
             {busy
@@ -154,7 +188,9 @@ export const PnrGuardrailModal: React.FC<Props> = ({
                 ? 'Cross Structural PNR & Start Task'
                 : isAbort
                   ? 'Activate Rollback Plan'
-                  : 'Log Override & Start Task'}
+                  : isReset
+                    ? 'Reset Plan & Jira Tasks'
+                    : 'Log Override & Start Task'}
           </button>
         </div>
       </form>
