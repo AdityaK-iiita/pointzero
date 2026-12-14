@@ -1,3 +1,6 @@
+import { AssessmentStatus } from './assessment';
+import { DurationEstimate } from './task';
+
 export type RecoveryTriggerType =
   | 'TASK_FAILURE'
   | 'CONSTRAINT_VIOLATION'
@@ -18,6 +21,15 @@ export interface RecoveryPrerequisite {
   required: boolean;
 }
 
+export interface RecoveryPrerequisiteCheck {
+  id: string;
+  recoveryPathId: string;
+  prerequisiteId: string;
+  status: AssessmentStatus;
+  explanation: string;
+  evidenceObservationIds: string[];
+}
+
 export interface RecoveryOutcome {
   description: string;
   acceptableStateCriteria: string[];
@@ -31,6 +43,6 @@ export interface RecoveryPath {
   prerequisites: RecoveryPrerequisite[];
   recoveryTaskIds: string[];
   outcome: RecoveryOutcome;
+  durationEstimate: DurationEstimate | null;
   maximumDurationMinutes: number | null;
-  authorized: boolean;
 }

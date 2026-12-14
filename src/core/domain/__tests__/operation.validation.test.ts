@@ -1,3 +1,4 @@
+import { RecoveryPrerequisiteCheck } from '../recovery';
 import { describe, it, expect } from 'vitest';
 import { Operation } from '../operation';
 import { OperationalTask } from '../task';
@@ -102,7 +103,7 @@ describe("operation recovery validation", () => {
     recoveryTaskIds: ["task-1"],
     outcome: { description: "Database restored", acceptableStateCriteria: ["Integrity verified"] },
     maximumDurationMinutes: 45,
-    authorized: false,
+    durationEstimate: { minimumMinutes: 20, expectedMinutes: 30, maximumMinutes: 40 }
   };
 
   it("accepts a valid recovery path", () => {
@@ -127,5 +128,66 @@ describe("operation recovery validation", () => {
 
   it("rejects duplicate recovery path IDs", () => {
     expect(validateOperation(operation, [task], [validRecovery, validRecovery]).some(issue => issue.code === "DUPLICATE_RECOVERY_PATH_ID")).toBe(true);
+  });
+    const validCheck: RecoveryPrerequisiteCheck = {
+    id: "check-1",
+    recoveryPathId: "recovery-1",
+    prerequisiteId: "backup-available",
+    status: "SATISFIED",
+    explanation: "Backup integrity verified.",
+    evidenceObservationIds: ["observation-1"],
+  };
+
+  const recoveryWithPrerequisite = {
+    ...validRecovery,
+    prerequisites: [
+      {
+        id: "backup-available",
+        description: "Verified backup exists",
+        required: true,
+      },
+    ],
+  };
+
+  it("accepts valid prerequisite checks", () => {
+    expect(
+      validateOperation(
+        operation,
+        [task],
+        [recoveryWithPrerequisite],
+        [validCheck],
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("rejects prerequisite checks referencing unknown recovery paths", () => {
+    const invalid = { ...validCheck, recoveryPathId: "missing-path" };
+
+    expect(
+      validateOperation(operation, [task], [recoveryWithPrerequisite], [invalid])
+        .some(issue => issue.code === "UNKNOWN_RECOVERY_CHECK_PATH"),
+    ).toBe(true);
+  });
+
+  it("rejects prerequisite checks referencing unknown prerequisites", () => {
+    const invalid = { ...validCheck, prerequisiteId: "missing-prerequisite" };
+
+    expect(
+      validateOperation(operation, [task], [recoveryWithPrerequisite], [invalid])
+        .some(issue => issue.code === "UNKNOWN_RECOVERY_CHECK_PREREQUISITE"),
+    ).toBe(true);
+  });
+
+  it("rejects duplicate prerequisite checks", () => {
+    const duplicate = { ...validCheck, id: "check-2" };
+
+    expect(
+      validateOperation(
+        operation,
+        [task],
+        [recoveryWithPrerequisite],
+        [validCheck, duplicate],
+      ).some(issue => issue.code === "DUPLICATE_RECOVERY_PREREQUISITE_CHECK"),
+    ).toBe(true);
   });
 });
