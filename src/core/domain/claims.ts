@@ -1,10 +1,12 @@
-import { EvidenceReference } from './evidence';
+import { EvidenceReference, ObservationValue } from './evidence';
 
 export interface Claim {
   id: string;
   operationId: string;
   statement: string;
   reference: EvidenceReference;
+  subject: string;
+  expectedValue: ObservationValue;
   createdAt: string;
 }
 

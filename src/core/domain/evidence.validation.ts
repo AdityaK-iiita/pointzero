@@ -87,5 +87,58 @@ export function validateEvidenceRegistry(sources: EvidenceSource[], observations
     }
   }
 
+    const successorByPreviousId = new Map<string, Observation>();
+
+  for (const observation of observations) {
+    const previousId = observation.supersedesObservationId;
+    if (previousId === null) continue;
+
+    const previous = observationById.get(previousId);
+    if (!previous) continue;
+
+    const existingSuccessor = successorByPreviousId.get(previousId);
+
+    if (existingSuccessor && existingSuccessor.id !== observation.id) {
+      issues.push({
+        code: 'BRANCHED_OBSERVATION_SUPERSESSION',
+        field: 'supersedesObservationId',
+        message: 'An observation can have only one direct successor.',
+      });
+    } else {
+      successorByPreviousId.set(previousId, observation);
+    }
+
+    if (
+      previous.subject !== observation.subject ||
+      previous.reference.entityType !== observation.reference.entityType ||
+      previous.reference.entityId !== observation.reference.entityId
+    ) {
+      issues.push({
+        code: 'SUPERSESSION_TARGET_MISMATCH',
+        field: 'supersedesObservationId',
+        message: 'Superseding observations must refer to the same subject and entity.',
+      });
+    }
+  }
+
+  for (const observation of observations) {
+    const visited = new Set<string>();
+    let current: Observation | undefined = observation;
+
+    while (current?.supersedesObservationId !== null && current) {
+      if (visited.has(current.id)) {
+        issues.push({
+          code: 'OBSERVATION_SUPERSESSION_CYCLE',
+          field: 'supersedesObservationId',
+          message: 'Observation supersession relationships cannot contain cycles.',
+        });
+        break;
+      }
+
+      visited.add(current.id);
+      current = observationById.get(current.supersedesObservationId);
+    }
+  }
+
   return issues;
 }

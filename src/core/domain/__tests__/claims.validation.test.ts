@@ -6,7 +6,9 @@ const claim: Claim = {
   id: 'claim-1',
   operationId: 'op-1',
   statement: 'Production database backup is verified',
-  reference: { entityType: 'OPERATION', entityId: 'op-1' },
+  reference: { entityType: 'TASK', entityId: 'task-1' },
+  subject: 'backup.verified',
+  expectedValue: { type: 'BOOLEAN', value: true },
   createdAt: '2026-12-14T10:00:00.000Z',
 };
 
@@ -76,7 +78,7 @@ describe('validateClaimAssessment', () => {
 
 describe('validateClaimRegistry', () => {
   it('accepts a valid claim assessment and its evidence', () => {
-    const evidence = { id: 'observation-1', sourceId: 'source-1', operationId: 'op-1', reference: { entityType: 'TASK' as const, entityId: 'task-1' }, subject: 'Backup verified', value: { type: 'BOOLEAN' as const, value: true }, observedAt: '2026-12-14T10:00:00.000Z', recordedAt: '2026-12-14T10:01:00.000Z', supersedesObservationId: null };
+    const evidence = { id: 'observation-1', sourceId: 'source-1', operationId: 'op-1', reference: { entityType: 'TASK' as const, entityId: 'task-1' }, subject: 'backup.verified', value: { type: 'BOOLEAN' as const, value: true }, observedAt: '2026-12-14T10:00:00.000Z', recordedAt: '2026-12-14T10:01:00.000Z', supersedesObservationId: null };
     expect(validateClaimRegistry([claim], [assessment], [evidence])).toHaveLength(0);
   });
 
@@ -102,7 +104,7 @@ describe('validateClaimRegistry', () => {
   });
 
   it('rejects evidence belonging to another operation', () => {
-    const evidence = { id: 'observation-1', sourceId: 'source-1', operationId: 'op-2', reference: { entityType: 'TASK' as const, entityId: 'task-1' }, subject: 'Backup verified', value: { type: 'BOOLEAN' as const, value: true }, observedAt: '2026-12-14T10:00:00.000Z', recordedAt: '2026-12-14T10:01:00.000Z', supersedesObservationId: null };
+    const evidence = { id: 'observation-1', sourceId: 'source-1', operationId: 'op-2', reference: { entityType: 'TASK' as const, entityId: 'task-1' }, subject: 'backup.verified', value: { type: 'BOOLEAN' as const, value: true }, observedAt: '2026-12-14T10:00:00.000Z', recordedAt: '2026-12-14T10:01:00.000Z', supersedesObservationId: null };
     expect(validateClaimRegistry([claim], [assessment], [evidence]).some(issue => issue.code === 'ASSESSMENT_OBSERVATION_OPERATION_MISMATCH')).toBe(true);
   });
 
@@ -113,6 +115,6 @@ describe('validateClaimRegistry', () => {
 
   it('allows multiple historical assessments for one claim', () => {
     const previous = { ...assessment, id: 'assessment-old', operationStateVersion: 0 };
-    expect(validateClaimRegistry([claim], [previous, assessment], [{ id: 'observation-1', sourceId: 'source-1', operationId: 'op-1', reference: { entityType: 'TASK' as const, entityId: 'task-1' }, subject: 'Backup verified', value: { type: 'BOOLEAN' as const, value: true }, observedAt: '2026-12-14T10:00:00.000Z', recordedAt: '2026-12-14T10:01:00.000Z', supersedesObservationId: null }])).toHaveLength(0);
+    expect(validateClaimRegistry([claim], [previous, assessment], [{ id: 'observation-1', sourceId: 'source-1', operationId: 'op-1', reference: { entityType: 'TASK' as const, entityId: 'task-1' }, subject: 'backup.verified', value: { type: 'BOOLEAN' as const, value: true }, observedAt: '2026-12-14T10:00:00.000Z', recordedAt: '2026-12-14T10:01:00.000Z', supersedesObservationId: null }])).toHaveLength(0);
   });
 });

@@ -110,4 +110,41 @@ describe('validateEvidenceRegistry', () => {
     const current = { ...observation, supersedesObservationId: previous.id };
     expect(validateEvidenceRegistry([source], [previous, current])).toHaveLength(0);
   });
+
+  it('rejects branching supersession', () => {
+  const previous = { ...observation, id: 'observation-old' };
+  const first = { ...observation, id: 'observation-new-1', supersedesObservationId: previous.id };
+  const second = { ...observation, id: 'observation-new-2', supersedesObservationId: previous.id };
+
+  expect(validateEvidenceRegistry([source], [previous, first, second])
+    .some(issue => issue.code === 'BRANCHED_OBSERVATION_SUPERSESSION')).toBe(true);
+});
+
+it('rejects supersession cycles', () => {
+  const first = { ...observation, id: 'observation-1', supersedesObservationId: 'observation-2' };
+  const second = { ...observation, id: 'observation-2', supersedesObservationId: 'observation-1' };
+
+  expect(validateEvidenceRegistry([source], [first, second])
+    .some(issue => issue.code === 'OBSERVATION_SUPERSESSION_CYCLE')).toBe(true);
+});
+
+it('rejects supersession across different subjects', () => {
+  const previous = { ...observation, id: 'observation-old' };
+  const current = { ...observation, subject: 'database.backup.verified', supersedesObservationId: previous.id };
+
+  expect(validateEvidenceRegistry([source], [previous, current])
+    .some(issue => issue.code === 'SUPERSESSION_TARGET_MISMATCH')).toBe(true);
+});
+
+it('rejects supersession across different entity references', () => {
+  const previous = { ...observation, id: 'observation-old' };
+  const current = {
+    ...observation,
+    reference: { entityType: 'OPERATION' as const, entityId: 'op-1' },
+    supersedesObservationId: previous.id,
+  };
+
+  expect(validateEvidenceRegistry([source], [previous, current])
+    .some(issue => issue.code === 'SUPERSESSION_TARGET_MISMATCH')).toBe(true);
+});
 });
