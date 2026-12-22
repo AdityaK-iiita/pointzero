@@ -133,6 +133,7 @@ export const ExecutionSection: React.FC<Props> = ({
   const validTargets = ALLOWED_TRANSITIONS[operation.lifecycle] ?? [];
   const coreClaims = operation.coreBundle?.safetyConfig?.claims ?? [];
   const latestCoreDecisionOutcome = operation.coreBundle?.latestDecision?.outcome ?? null;
+  const coreNotStarted = isCoreOp && operation.lifecycle === 'READY';
   const forwardProgressBlocked =
     isCoreOp &&
     operation.lifecycle !== 'RECOVERING' &&
@@ -390,6 +391,31 @@ export const ExecutionSection: React.FC<Props> = ({
           </div>
         )}
 
+        {coreNotStarted && (
+          <div className="pz-info-strip" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div>
+              <strong>Operation Not Yet Started:</strong> Transition lifecycle from <code>READY</code> to{' '}
+              <code>IN_PROGRESS</code> before advancing Stage 1, Stage 2, and Stage 3.
+            </div>
+            {onTransitionCoreLifecycle && operation.authorization.status === 'AUTHORIZED_ACTIVE' && (
+              <button
+                type="button"
+                className="pz-btn pz-btn-sm pz-btn-primary"
+                disabled={Boolean(busyAction)}
+                onClick={() =>
+                  void onTransitionCoreLifecycle(
+                    'IN_PROGRESS',
+                    operation.stateVersion,
+                    'Initiating authorized operational execution window.'
+                  )
+                }
+              >
+                Start Live Execution (→ IN_PROGRESS)
+              </button>
+            )}
+          </div>
+        )}
+
         {forwardProgressBlocked && (
           <div className="pz-warning-strip" style={{ marginBottom: 12 }}>
             <strong>Forward Task Progression Paused:</strong> Current decision is{' '}
@@ -484,14 +510,17 @@ export const ExecutionSection: React.FC<Props> = ({
                               className="pz-btn pz-btn-sm"
                               disabled={
                                 Boolean(busyAction) ||
+                                coreNotStarted ||
                                 forwardProgressBlocked ||
                                 t.status === 'IN_PROGRESS' ||
                                 t.status === 'COMPLETED'
                               }
                               title={
-                                forwardProgressBlocked
-                                  ? 'Blocked while operational decision is DEFER/DENY or approval is revoked'
-                                  : undefined
+                                coreNotStarted
+                                  ? 'Click Start Live Execution (→ IN_PROGRESS) above before running Stage 1'
+                                  : forwardProgressBlocked
+                                    ? 'Blocked while operational decision is DEFER/DENY or approval is revoked'
+                                    : undefined
                               }
                               onClick={() =>
                                 void onUpdateCoreTaskStatus(
@@ -508,13 +537,16 @@ export const ExecutionSection: React.FC<Props> = ({
                               className="pz-btn pz-btn-sm pz-btn-success"
                               disabled={
                                 Boolean(busyAction) ||
+                                coreNotStarted ||
                                 forwardProgressBlocked ||
                                 t.status === 'COMPLETED'
                               }
                               title={
-                                forwardProgressBlocked
-                                  ? 'Blocked while operational decision is DEFER/DENY or approval is revoked'
-                                  : undefined
+                                coreNotStarted
+                                  ? 'Click Start Live Execution (→ IN_PROGRESS) above before completing stages'
+                                  : forwardProgressBlocked
+                                    ? 'Blocked while operational decision is DEFER/DENY or approval is revoked'
+                                    : undefined
                               }
                               onClick={() =>
                                 void onUpdateCoreTaskStatus(

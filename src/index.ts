@@ -76,6 +76,8 @@ import {
   computeAuthorizationStatusForBundle,
   DEFAULT_MAX_EVIDENCE_AGE_MS,
   evaluateAndPersistCoreDecision,
+  isAggregateVersionCurrentForExecution,
+  isStateVersionCurrentForExecution,
   LinkedJiraIssueSummary,
   resolveObservationTargetAndSupersede,
   revokeActiveAuthorizationIfPresent,
@@ -816,11 +818,12 @@ resolver.define('transitionOperation', async ({ payload, context }) => {
     input.targetLifecycle === 'IN_PROGRESS' ||
     input.targetLifecycle === 'COMPLETED'
   ) {
-    const [aggregate, safetyConfig, decisions, authorizations] = await Promise.all([
+    const [aggregate, safetyConfig, decisions, authorizations, chain] = await Promise.all([
       getOperationAggregate(operation.id, installationAri),
       getLatestOperationSafetyConfig(operation.id, installationAri),
       listOperationDecisionRecords(operation.id, installationAri),
       listOperationAuthorizationRecords(operation.id, installationAri),
+      verifyCoreOperationChain(operation.id, installationAri).catch(() => undefined),
     ]);
     preAggregate = aggregate;
     preSafetyConfig = safetyConfig;
@@ -830,8 +833,16 @@ resolver.define('transitionOperation', async ({ payload, context }) => {
     const latestDec = decisions[0];
     preTransitionAssessmentCurrent = Boolean(
       latestDec &&
-        latestDec.stateVersion === operation.stateVersion &&
-        latestDec.aggregateVersion === aggregateVersion &&
+        isStateVersionCurrentForExecution({
+          operation,
+          recordedStateVersion: latestDec.stateVersion,
+          ledgerEvents: chain?.events,
+        }) &&
+        isAggregateVersionCurrentForExecution({
+          recordedAggregateVersion: latestDec.aggregateVersion,
+          currentAggregateVersion: aggregateVersion,
+          ledgerEvents: chain?.events,
+        }) &&
         latestDec.safetyVersion === safetyVersion,
     );
 
@@ -861,6 +872,7 @@ resolver.define('transitionOperation', async ({ payload, context }) => {
         aggregateVersion,
         safetyVersion,
         authRecord: authorizations[0] ?? null,
+        ledgerEvents: chain?.events,
       });
 
       if (authStatus !== 'ACTIVE') {

@@ -523,4 +523,80 @@ describe('core-assurance-service Flagship & SoD workflow', () => {
     expect(stage2.assessment.dimensions.find((d) => d.dimension === 'SAFETY')?.status).toBe('UNKNOWN');
     expect(stage2.decision.outcome).toBe('DEFER');
   });
+
+  it('keeps authorization ACTIVE across IN_PROGRESS transition and TASK_LIFECYCLE_UPDATED progress but marks STALE on CONFIGURATION_SAVED', () => {
+    const operation: Operation = {
+      ...makeFlagshipOperation(),
+      lifecycle: 'IN_PROGRESS',
+      stateVersion: 3,
+    };
+    const authRecord: CoreAuthorizationRecord = {
+      id: 'auth-rec-exec',
+      operationId: operation.id,
+      decisionId: 'dec-1',
+      stateVersion: 2,
+      aggregateVersion: 1,
+      safetyVersion: 1,
+      actorId: 'independent-approver',
+      authorization: {
+        id: 'auth-exec',
+        operationId: operation.id,
+        decisionId: 'dec-1',
+        operationStateVersion: 2,
+        actorId: 'independent-approver',
+        outcome: 'AUTHORIZED',
+        authorizedAt: '2026-01-01T00:00:00Z',
+        explanation: 'Approved v2',
+      },
+      revocations: [],
+      createdAtMs: 1,
+    };
+
+    expect(
+      computeAuthorizationStatusForBundle({
+        operation,
+        aggregateVersion: 2,
+        safetyVersion: 1,
+        authRecord,
+        ledgerEvents: [
+          {
+            eventType: 'LIFECYCLE_TRANSITIONED',
+            operationStateVersion: 3,
+            payloadJson: JSON.stringify({ from: 'READY', to: 'IN_PROGRESS' }),
+          },
+          {
+            eventType: 'TASK_LIFECYCLE_UPDATED',
+            operationStateVersion: 3,
+            payloadJson: JSON.stringify({ aggregateVersion: 2 }),
+          },
+        ],
+      }),
+    ).toBe('ACTIVE');
+
+    expect(
+      computeAuthorizationStatusForBundle({
+        operation,
+        aggregateVersion: 3,
+        safetyVersion: 1,
+        authRecord,
+        ledgerEvents: [
+          {
+            eventType: 'LIFECYCLE_TRANSITIONED',
+            operationStateVersion: 3,
+            payloadJson: JSON.stringify({ from: 'READY', to: 'IN_PROGRESS' }),
+          },
+          {
+            eventType: 'TASK_LIFECYCLE_UPDATED',
+            operationStateVersion: 3,
+            payloadJson: JSON.stringify({ aggregateVersion: 2 }),
+          },
+          {
+            eventType: 'CONFIGURATION_SAVED',
+            operationStateVersion: 3,
+            payloadJson: JSON.stringify({ aggregateVersion: 3 }),
+          },
+        ],
+      }),
+    ).toBe('STALE');
+  });
 });

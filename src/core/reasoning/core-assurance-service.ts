@@ -70,13 +70,101 @@ export interface CoreOperationBundle {
   ledgerVerification?: CoreChainVerificationResult;
 }
 
+export function isStateVersionCurrentForExecution(params: {
+  operation: Operation;
+  recordedStateVersion: number;
+  ledgerEvents?: Array<{ eventType: string; operationStateVersion: number; payloadJson: string }>;
+}): boolean {
+  const { operation, recordedStateVersion, ledgerEvents } = params;
+  if (recordedStateVersion === operation.stateVersion) return true;
+  if (
+    recordedStateVersion < 0 ||
+    operation.stateVersion <= recordedStateVersion ||
+    !ledgerEvents ||
+    ledgerEvents.length === 0
+  ) {
+    return false;
+  }
+  if (operation.lifecycle !== 'IN_PROGRESS' && operation.lifecycle !== 'PAUSED') {
+    return false;
+  }
+
+  const executionTransitions = new Map<number, { from?: string; to?: string }>();
+  for (const ev of ledgerEvents) {
+    if (ev.operationStateVersion <= recordedStateVersion) continue;
+    if (ev.eventType === 'CONFIGURATION_SAVED' || ev.eventType === 'SAFETY_CONFIGURED') {
+      return false;
+    }
+    if (ev.eventType === 'LIFECYCLE_TRANSITIONED') {
+      try {
+        const parsed = JSON.parse(ev.payloadJson) as { from?: string; to?: string };
+        executionTransitions.set(ev.operationStateVersion, parsed);
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  for (let sv = recordedStateVersion + 1; sv <= operation.stateVersion; sv += 1) {
+    const tr = executionTransitions.get(sv);
+    if (!tr) return false;
+    const isForwardExecution =
+      (tr.from === 'READY' && tr.to === 'IN_PROGRESS') ||
+      (tr.from === 'IN_PROGRESS' && tr.to === 'PAUSED') ||
+      (tr.from === 'PAUSED' && tr.to === 'IN_PROGRESS');
+    if (!isForwardExecution) return false;
+  }
+  return true;
+}
+
+export function isAggregateVersionCurrentForExecution(params: {
+  recordedAggregateVersion: number;
+  currentAggregateVersion: number;
+  ledgerEvents?: Array<{ eventType: string; payloadJson: string }>;
+}): boolean {
+  const { recordedAggregateVersion, currentAggregateVersion, ledgerEvents } = params;
+  if (recordedAggregateVersion === currentAggregateVersion) return true;
+  if (recordedAggregateVersion < 0 || currentAggregateVersion <= recordedAggregateVersion) {
+    return false;
+  }
+  if (!ledgerEvents || ledgerEvents.length === 0) return false;
+
+  const taskLifecycleVersions = new Set<number>();
+  for (const ev of ledgerEvents) {
+    let aggVer: number | null = null;
+    try {
+      const parsed = JSON.parse(ev.payloadJson) as { aggregateVersion?: unknown };
+      if (typeof parsed.aggregateVersion === 'number') {
+        aggVer = parsed.aggregateVersion;
+      }
+    } catch {
+      aggVer = null;
+    }
+    if (aggVer === null || aggVer <= recordedAggregateVersion) continue;
+    if (ev.eventType === 'CONFIGURATION_SAVED') {
+      return false;
+    }
+    if (ev.eventType === 'TASK_LIFECYCLE_UPDATED') {
+      taskLifecycleVersions.add(aggVer);
+    }
+  }
+
+  for (let v = recordedAggregateVersion + 1; v <= currentAggregateVersion; v += 1) {
+    if (!taskLifecycleVersions.has(v)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function computeAuthorizationStatusForBundle(params: {
   operation: Operation;
   aggregateVersion: number;
   safetyVersion: number;
   authRecord: CoreAuthorizationRecord | null;
+  ledgerEvents?: Array<{ eventType: string; operationStateVersion: number; payloadJson: string }>;
 }): AuthorizationStatus | 'NONE' {
-  const { operation, aggregateVersion, safetyVersion, authRecord } = params;
+  const { operation, aggregateVersion, safetyVersion, authRecord, ledgerEvents } = params;
   if (!authRecord) return 'NONE';
 
   const domainStatus = evaluateAuthorizationStatus({
@@ -85,10 +173,22 @@ export function computeAuthorizationStatusForBundle(params: {
     revocations: authRecord.revocations,
   });
 
-  if (domainStatus !== 'ACTIVE') return domainStatus;
+  if (domainStatus === 'REVOKED') return 'REVOKED';
+  if (domainStatus === 'STALE') {
+    const validAcrossExecution = isStateVersionCurrentForExecution({
+      operation,
+      recordedStateVersion: authRecord.authorization.operationStateVersion,
+      ledgerEvents,
+    });
+    if (!validAcrossExecution) return 'STALE';
+  }
 
   if (
-    authRecord.aggregateVersion !== aggregateVersion ||
+    !isAggregateVersionCurrentForExecution({
+      recordedAggregateVersion: authRecord.aggregateVersion,
+      currentAggregateVersion: aggregateVersion,
+      ledgerEvents,
+    }) ||
     authRecord.safetyVersion !== safetyVersion
   ) {
     return 'STALE';
@@ -129,8 +229,16 @@ export async function assembleCoreOperationBundle(params: {
 
   const assessmentIsCurrent = Boolean(
     latestDecisionRec &&
-      latestDecisionRec.stateVersion === operation.stateVersion &&
-      latestDecisionRec.aggregateVersion === aggregateVersion &&
+      isStateVersionCurrentForExecution({
+        operation,
+        recordedStateVersion: latestDecisionRec.stateVersion,
+        ledgerEvents: ledgerVerification?.events,
+      }) &&
+      isAggregateVersionCurrentForExecution({
+        recordedAggregateVersion: latestDecisionRec.aggregateVersion,
+        currentAggregateVersion: aggregateVersion,
+        ledgerEvents: ledgerVerification?.events,
+      }) &&
       latestDecisionRec.safetyVersion === safetyVersion,
   );
 
@@ -139,6 +247,7 @@ export async function assembleCoreOperationBundle(params: {
     aggregateVersion,
     safetyVersion,
     authRecord: latestAuthRec,
+    ledgerEvents: ledgerVerification?.events,
   });
 
   return {
