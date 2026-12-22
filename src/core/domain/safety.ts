@@ -23,4 +23,5 @@ export interface SafetyCheck {
   status: AssessmentStatus;
   explanation: string;
   evidenceObservationIds: string[];
+  requiredClaimAssessmentIds: string[];
 }

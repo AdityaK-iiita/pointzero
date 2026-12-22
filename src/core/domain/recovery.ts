@@ -28,6 +28,7 @@ export interface RecoveryPrerequisiteCheck {
   status: AssessmentStatus;
   explanation: string;
   evidenceObservationIds: string[];
+  requiredClaimAssessmentIds: string[],
 }
 
 export interface RecoveryOutcome {

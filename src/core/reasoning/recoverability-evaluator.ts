@@ -6,6 +6,8 @@ import {
   RecoveryPrerequisiteCheck,
 } from '../domain/recovery';
 import { aggregateAssessmentStatus } from './assessment-aggregation';
+import { ClaimAssessment } from '../domain/claims';
+import { resolveClaimDependencies } from './claim-dependency';
 
 export interface RecoverabilityContext {
   assessmentId: string;
@@ -15,6 +17,7 @@ export interface RecoverabilityContext {
   tasks: OperationalTask[];
   recoveryPaths: RecoveryPath[];
   prerequisiteChecks: RecoveryPrerequisiteCheck[];
+  claimAssessments: ClaimAssessment[];
 }
 
 export function evaluateRecoverability(
@@ -34,6 +37,7 @@ export function evaluateRecoverability(
       status: 'UNKNOWN',
       message: 'No recovery path is defined for this operation.',
       reference,
+    claimAssessmentIds: [],
       evidenceObservationIds: [],
     });
   }
@@ -45,6 +49,7 @@ export function evaluateRecoverability(
         status: 'UNKNOWN',
         message: `Recovery path "${path.name}" belongs to another operation.`,
         reference,
+    claimAssessmentIds: [],
         evidenceObservationIds: [],
       });
       continue;
@@ -57,6 +62,7 @@ export function evaluateRecoverability(
           status: 'VIOLATED',
           message: `Recovery task "${taskId}" does not exist.`,
           reference,
+    claimAssessmentIds: [],
           evidenceObservationIds: [],
         });
       }
@@ -69,6 +75,7 @@ export function evaluateRecoverability(
           status: 'VIOLATED',
           message: `Trigger source task "${taskId}" does not exist.`,
           reference,
+    claimAssessmentIds: [],
           evidenceObservationIds: [],
         });
       }
@@ -89,6 +96,7 @@ export function evaluateRecoverability(
           status: 'UNKNOWN',
           message: `Required prerequisite "${prerequisite.description}" has not been assessed.`,
           reference,
+    claimAssessmentIds: [],
           evidenceObservationIds: [],
         });
         continue;
@@ -100,6 +108,7 @@ export function evaluateRecoverability(
           status: 'UNKNOWN',
           message: `Multiple checks exist for prerequisite "${prerequisite.description}".`,
           reference,
+    claimAssessmentIds: [],
           evidenceObservationIds: [],
         });
         continue;
@@ -107,13 +116,32 @@ export function evaluateRecoverability(
 
       const check = matches[0];
 
-      findings.push({
-        code: `RECOVERY_PREREQUISITE_${check.status}`,
-        status: check.status,
-        message: `${prerequisite.description}: ${check.explanation}`,
-        reference,
-        evidenceObservationIds: check.evidenceObservationIds,
-      });
+      const resolved = resolveClaimDependencies(
+  check.status,
+  check.requiredClaimAssessmentIds,
+  context.claimAssessments,
+  {
+    operationId: context.operation.id,
+    evaluatedAt: context.evaluatedAt,
+    operationStateVersion: context.operation.stateVersion,
+    reasoningVersion: context.reasoningVersion,
+  },
+);
+
+findings.push({
+  code: `RECOVERY_PREREQUISITE_${resolved.status}`,
+  status: resolved.status,
+  message: `${prerequisite.description}: ${check.explanation}`,
+  reference,
+  claimAssessmentIds: resolved.claimAssessmentIds,
+  evidenceObservationIds: [
+    ...new Set([
+      ...check.evidenceObservationIds,
+      ...resolved.evidenceObservationIds,
+    ]),
+  ],
+});
+
     }
 
     if (path.durationEstimate === null || path.maximumDurationMinutes === null) {
@@ -122,6 +150,7 @@ export function evaluateRecoverability(
         status: 'UNKNOWN',
         message: `Recovery duration or acceptable recovery limit is unknown for "${path.name}".`,
         reference,
+    claimAssessmentIds: [],
         evidenceObservationIds: [],
       });
     } else {
@@ -145,6 +174,7 @@ export function evaluateRecoverability(
               ? `Even the minimum estimated recovery duration of ${estimate.minimumMinutes} minutes exceeds the ${limit}-minute limit.`
               : `The recovery duration interval overlaps the ${limit}-minute limit.`,
         reference,
+    claimAssessmentIds: [],
         evidenceObservationIds: [],
       });
     }

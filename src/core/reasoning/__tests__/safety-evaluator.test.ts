@@ -34,6 +34,7 @@ const check: SafetyCheck = {
   requirementId: 'req-1',
   status: 'SATISFIED',
   explanation: 'A restore test completed successfully.',
+    requiredClaimAssessmentIds: [],
   evidenceObservationIds: ['obs-1'],
 };
 
@@ -47,6 +48,7 @@ const context = (
   operation,
   requirements,
   checks,
+  claimAssessments: []
 });
 
 describe('evaluateSafety', () => {

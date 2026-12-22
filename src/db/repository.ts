@@ -71,8 +71,13 @@ export async function upsertPlanHeader(params: {
   windowMinutes: number;
   rtoMinutes: number;
   status: string;
+  installationAri?: string;
 }): Promise<PlanHeaderRow> {
-  const existing = await getPlanBySlug(params.projectKey, params.planSlug);
+  const existing = await getPlanBySlug(
+    params.projectKey,
+    params.planSlug,
+    params.installationAri
+  );
   const nowStr = String(Date.now());
 
   if (existing) {
@@ -91,59 +96,119 @@ export async function upsertPlanHeader(params: {
         existing.id
       )
       .execute();
-    return (await getPlanById(existing.id))!;
+    return (await getPlanById(existing.id, params.installationAri))!;
   }
 
   const id = randomUUID();
-  await sql
-    .prepare(
-      `INSERT INTO pz_plans
-       (id, project_key, plan_slug, name, window_minutes, rto_minutes, status, started_at_ms, aborted_at_ms, completed_at_ms, updated_at_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)`
-    )
-    .bindParams(
-      id,
-      params.projectKey,
-      params.planSlug,
-      params.name,
-      params.windowMinutes,
-      params.rtoMinutes,
-      params.status,
-      nowStr
-    )
-    .execute();
+  if (params.installationAri) {
+    await sql
+      .prepare(
+        `INSERT INTO pz_plans
+         (id, project_key, plan_slug, name, window_minutes, rto_minutes, status, started_at_ms, aborted_at_ms, completed_at_ms, updated_at_ms, installation_ari)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`
+      )
+      .bindParams(
+        id,
+        params.projectKey,
+        params.planSlug,
+        params.name,
+        params.windowMinutes,
+        params.rtoMinutes,
+        params.status,
+        nowStr,
+        params.installationAri
+      )
+      .execute();
+  } else {
+    await sql
+      .prepare(
+        `INSERT INTO pz_plans
+         (id, project_key, plan_slug, name, window_minutes, rto_minutes, status, started_at_ms, aborted_at_ms, completed_at_ms, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)`
+      )
+      .bindParams(
+        id,
+        params.projectKey,
+        params.planSlug,
+        params.name,
+        params.windowMinutes,
+        params.rtoMinutes,
+        params.status,
+        nowStr
+      )
+      .execute();
+  }
 
-  return (await getPlanById(id))!;
+  return (await getPlanById(id, params.installationAri))!;
 }
 
-export async function getPlanById(id: string): Promise<PlanHeaderRow | null> {
-  const res = await sql
-    .prepare<RawPlanRow>(`SELECT * FROM pz_plans WHERE id = ?`)
-    .bindParams(id)
-    .execute();
+export async function getPlanById(
+  id: string,
+  installationAri?: string
+): Promise<PlanHeaderRow | null> {
+  const res = installationAri
+    ? await sql
+        .prepare<RawPlanRow>(
+          `SELECT * FROM pz_plans WHERE id = ? AND (installation_ari = ? OR installation_ari IS NULL OR installation_ari = '')`
+        )
+        .bindParams(id, installationAri)
+        .execute()
+    : await sql
+        .prepare<RawPlanRow>(`SELECT * FROM pz_plans WHERE id = ?`)
+        .bindParams(id)
+        .execute();
   return res.rows[0] ? normalizePlan(res.rows[0]) : null;
 }
 
 export async function getPlanBySlug(
   projectKey: string,
-  planSlug: string
+  planSlug: string,
+  installationAri?: string
 ): Promise<PlanHeaderRow | null> {
-  const res = await sql
-    .prepare<RawPlanRow>(
-      `SELECT * FROM pz_plans WHERE project_key = ? AND plan_slug = ?`
-    )
-    .bindParams(projectKey, planSlug)
-    .execute();
+  const res = installationAri
+    ? await sql
+        .prepare<RawPlanRow>(
+          `SELECT * FROM pz_plans WHERE project_key = ? AND plan_slug = ? AND (installation_ari = ? OR installation_ari IS NULL OR installation_ari = '')`
+        )
+        .bindParams(projectKey, planSlug, installationAri)
+        .execute()
+    : await sql
+        .prepare<RawPlanRow>(
+          `SELECT * FROM pz_plans WHERE project_key = ? AND plan_slug = ?`
+        )
+        .bindParams(projectKey, planSlug)
+        .execute();
   return res.rows[0] ? normalizePlan(res.rows[0]) : null;
 }
 
-export async function listPlans(projectKey?: string): Promise<PlanHeaderRow[]> {
+export async function listPlans(
+  projectKey?: string,
+  installationAri?: string
+): Promise<PlanHeaderRow[]> {
+  if (projectKey && installationAri) {
+    const res = await sql
+      .prepare<RawPlanRow>(
+        `SELECT * FROM pz_plans WHERE project_key = ? AND (installation_ari = ? OR installation_ari IS NULL OR installation_ari = '') ORDER BY updated_at_ms DESC`
+      )
+      .bindParams(projectKey, installationAri)
+      .execute();
+    return res.rows.map(normalizePlan);
+  }
   if (projectKey) {
     const res = await sql
       .prepare<RawPlanRow>(
         `SELECT * FROM pz_plans WHERE project_key = ? ORDER BY updated_at_ms DESC`
       )
       .bindParams(projectKey)
+      .execute();
+    return res.rows.map(normalizePlan);
+  }
+  if (installationAri) {
+    const res = await sql
+      .prepare<RawPlanRow>(
+        `SELECT * FROM pz_plans WHERE (installation_ari = ? OR installation_ari IS NULL OR installation_ari = '') ORDER BY updated_at_ms DESC`
+      )
+      .bindParams(installationAri)
       .execute();
     return res.rows.map(normalizePlan);
   }

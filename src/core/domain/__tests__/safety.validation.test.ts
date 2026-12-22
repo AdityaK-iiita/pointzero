@@ -22,6 +22,7 @@ const check: SafetyCheck = {
   requirementId: 'req-1',
   status: 'SATISFIED',
   explanation: 'Restore test completed successfully.',
+    requiredClaimAssessmentIds: [],
   evidenceObservationIds: ['obs-1'],
 };
 
@@ -89,11 +90,33 @@ describe('validateSafetyCheck', () => {
   it('rejects empty and duplicate evidence IDs', () => {
     const result = validateSafetyCheck({
       ...check,
+    requiredClaimAssessmentIds: [],
       evidenceObservationIds: ['obs-1', ' ', 'obs-1'],
     });
 
     expect(result.map(issue => issue.code)).toContain('EMPTY_SAFETY_EVIDENCE_ID');
     expect(result.map(issue => issue.code)).toContain('DUPLICATE_SAFETY_EVIDENCE');
+  });
+    it('rejects empty required claim assessment IDs', () => {
+    const result = validateSafetyCheck({
+      ...check,
+      requiredClaimAssessmentIds: [' '],
+    });
+
+    expect(result.map(issue => issue.code)).toContain(
+      'EMPTY_REQUIRED_CLAIM_ASSESSMENT_ID',
+    );
+  });
+
+  it('rejects duplicate required claim assessment IDs', () => {
+    const result = validateSafetyCheck({
+      ...check,
+      requiredClaimAssessmentIds: ['claim-1', 'claim-1'],
+    });
+
+    expect(result.map(issue => issue.code)).toContain(
+      'DUPLICATE_REQUIRED_CLAIM_ASSESSMENT_ID',
+    );
   });
 });
 

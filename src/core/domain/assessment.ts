@@ -17,6 +17,7 @@ export interface AssessmentFinding {
   message: string;
   reference: EvidenceReference | null;
   evidenceObservationIds: string[];
+  claimAssessmentIds: string[];
 }
 
 export interface DimensionAssessment {

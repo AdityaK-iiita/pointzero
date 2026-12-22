@@ -17,6 +17,7 @@ export function evaluateFeasibility(context: FeasibilityContext): DimensionAsses
       status: 'VIOLATED',
       message: 'Missing predecessor tasks: ' + dependencies.missingTaskIds.join(', '),
       reference,
+    claimAssessmentIds: [],
       evidenceObservationIds: [],
     });
   }
@@ -27,6 +28,7 @@ export function evaluateFeasibility(context: FeasibilityContext): DimensionAsses
       status: 'VIOLATED',
       message: 'Tasks depend on themselves: ' + dependencies.selfDependentTaskIds.join(', '),
       reference,
+    claimAssessmentIds: [],
       evidenceObservationIds: [],
     });
   }
@@ -37,6 +39,7 @@ export function evaluateFeasibility(context: FeasibilityContext): DimensionAsses
       status: 'VIOLATED',
       message: 'The task dependency graph contains a cycle.',
       reference,
+    claimAssessmentIds: [],
       evidenceObservationIds: [],
     });
   }
@@ -51,6 +54,7 @@ export function evaluateFeasibility(context: FeasibilityContext): DimensionAsses
       status: 'SATISFIED',
       message: 'No missing dependencies, self-dependencies, or dependency cycles were detected.',
       reference,
+    claimAssessmentIds: [],
       evidenceObservationIds: [],
     });
   }
@@ -67,6 +71,7 @@ export function evaluateFeasibility(context: FeasibilityContext): DimensionAsses
         ? 'Capacity for resource ' + issue.resourceId + ' is unknown.'
         : 'Resource ' + issue.resourceId + ' has ' + issue.availableUnits + ' available units; demand is ' + issue.requiredUnits + ' units, but concurrent task requirements cannot yet be established.',
       reference,
+    claimAssessmentIds: [],
       evidenceObservationIds: [],
     });
   }
@@ -77,6 +82,7 @@ export function evaluateFeasibility(context: FeasibilityContext): DimensionAsses
       status: 'SATISFIED',
       message: 'No resource-capacity conflicts or unknown capacities were detected.',
       reference,
+    claimAssessmentIds: [],
       evidenceObservationIds: [],
     });
   }
@@ -87,6 +93,7 @@ export function evaluateFeasibility(context: FeasibilityContext): DimensionAsses
       status: 'UNKNOWN',
       message: 'No operational tasks are defined, so feasibility cannot be established.',
       reference,
+    claimAssessmentIds: [],
       evidenceObservationIds: [],
     });
   }
@@ -108,6 +115,7 @@ export function evaluateFeasibility(context: FeasibilityContext): DimensionAsses
     status: windowStatus,
     message: windowMessage,
     reference,
+    claimAssessmentIds: [],
     evidenceObservationIds: [],
   });
 

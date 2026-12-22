@@ -186,6 +186,7 @@ export async function seedCoreBankingDemoPlan(params: {
   projectKey: string;
   actorAccountId: string;
   customSlugSuffix?: string;
+  installationAri?: string;
 }): Promise<LoadedPlanBundle> {
   const slug = params.customSlugSuffix
     ? `${CORE_BANKING_PLAN_SLUG}-${params.customSlugSuffix}`
@@ -272,6 +273,7 @@ export async function seedCoreBankingDemoPlan(params: {
     windowMinutes: 180,
     rtoMinutes: 110,
     status: 'READY',
+    installationAri: params.installationAri,
   });
 
   await appendExecutionEvent({

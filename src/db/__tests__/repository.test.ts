@@ -15,6 +15,7 @@ interface StoredEvent {
 }
 
 const storedEvents: StoredEvent[] = [];
+const storedPlans: Array<Record<string, unknown>> = [];
 
 vi.mock('@forge/sql', () => ({
   sql: {
@@ -155,6 +156,69 @@ vi.mock('@forge/sql', () => ({
             return { rows: matching };
           }
 
+          if (normalized.startsWith('INSERT INTO pz_plans')) {
+            const hasInst = normalized.includes('installation_ari');
+            const [id, project_key, plan_slug, name, window_minutes, rto_minutes, status, updated_at_ms, installation_ari] = bound as unknown[];
+            storedPlans.push({
+              id,
+              project_key,
+              plan_slug,
+              name,
+              window_minutes,
+              rto_minutes,
+              status,
+              started_at_ms: null,
+              aborted_at_ms: null,
+              completed_at_ms: null,
+              updated_at_ms,
+              installation_ari: hasInst ? installation_ari : null,
+            });
+            return { rows: [] };
+          }
+
+          if (normalized.startsWith('SELECT * FROM pz_plans WHERE project_key = ? AND plan_slug = ?')) {
+            const [proj, slug, inst] = bound as [string, string, string?];
+            return {
+              rows: storedPlans.filter(
+                (p) =>
+                  p.project_key === proj &&
+                  p.plan_slug === slug &&
+                  (!inst || !p.installation_ari || p.installation_ari === inst)
+              ),
+            };
+          }
+
+          if (normalized.startsWith('SELECT * FROM pz_plans WHERE id = ?')) {
+            const [id, inst] = bound as [string, string?];
+            return {
+              rows: storedPlans.filter(
+                (p) =>
+                  p.id === id &&
+                  (!inst || !p.installation_ari || p.installation_ari === inst)
+              ),
+            };
+          }
+
+          if (normalized.startsWith('SELECT * FROM pz_plans WHERE project_key = ?')) {
+            const [proj, inst] = bound as [string, string?];
+            return {
+              rows: storedPlans.filter(
+                (p) =>
+                  p.project_key === proj &&
+                  (!inst || !p.installation_ari || p.installation_ari === inst)
+              ),
+            };
+          }
+
+          if (normalized.startsWith('SELECT * FROM pz_plans')) {
+            const [inst] = bound as [string?];
+            return {
+              rows: storedPlans.filter(
+                (p) => !inst || !p.installation_ari || p.installation_ari === inst
+              ),
+            };
+          }
+
           throw new Error(`Unexpected SQL in test mock: ${normalized}`);
         },
       };
@@ -166,13 +230,17 @@ import { createHash } from 'crypto';
 import {
   appendExecutionEvent,
   getLiveSessionState,
+  getPlanById,
   listExecutionEvents,
+  listPlans,
+  upsertPlanHeader,
   verifyExecutionChain,
 } from '../repository';
 
 describe('Forge SQL SHA-256 execution chain integrity & pagination', () => {
   beforeEach(() => {
     storedEvents.length = 0;
+    storedPlans.length = 0;
     vi.restoreAllMocks();
   });
 
@@ -345,5 +413,32 @@ describe('Forge SQL SHA-256 execution chain integrity & pagination', () => {
     expect(live.active).toBe(true);
     expect(live.startedByAccountId).toBe('commander-1');
     expect(live.elapsedMinutes).toBeGreaterThanOrEqual(1);
+  });
+
+  it('isolates pz_plans queries by installationAri when provided', async () => {
+    const planA = await upsertPlanHeader({
+      projectKey: 'OPS',
+      planSlug: 'site-a-cutover',
+      name: 'Site A Cutover',
+      windowMinutes: 120,
+      rtoMinutes: 60,
+      status: 'READY',
+      installationAri: 'ari:cloud:jira::site/site-a',
+    });
+    const planB = await upsertPlanHeader({
+      projectKey: 'OPS',
+      planSlug: 'site-b-cutover',
+      name: 'Site B Cutover',
+      windowMinutes: 120,
+      rtoMinutes: 60,
+      status: 'READY',
+      installationAri: 'ari:cloud:jira::site/site-b',
+    });
+
+    const listA = await listPlans('OPS', 'ari:cloud:jira::site/site-a');
+    expect(listA.map((p) => p.id)).toEqual([planA.id]);
+
+    const crossRead = await getPlanById(planB.id, 'ari:cloud:jira::site/site-a');
+    expect(crossRead).toBeNull();
   });
 });

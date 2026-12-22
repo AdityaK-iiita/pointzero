@@ -11,6 +11,7 @@ export interface JiraUserSummary {
   accountId: string;
   displayName: string;
   active: boolean;
+  accountType?: string;
 }
 
 export interface RawJiraIssueLink {
@@ -41,6 +42,7 @@ export interface RawJiraIssue {
     }>;
     duedate?: string | null;
     [customFieldKey: string]: unknown;
+    project?: { key: string };
   };
   properties?: Record<string, unknown>;
 }
@@ -117,10 +119,22 @@ export async function runInBatches<T, R>(
 }
 
 export async function listProjects(): Promise<JiraProjectSummary[]> {
-  const data = await jiraRequest<{ values: JiraProjectSummary[] }>(
-    route`/rest/api/3/project/search?maxResults=50`
-  );
-  return data.values ?? [];
+  const allProjects: JiraProjectSummary[] = [];
+  let startAt = 0;
+
+  for (let page = 0; page < 4; page++) {
+    const data = await jiraRequest<{
+      values?: JiraProjectSummary[];
+      isLast?: boolean;
+      maxResults?: number;
+    }>(route`/rest/api/3/project/search?startAt=${startAt}&maxResults=50`);
+    const batch = data.values ?? [];
+    allProjects.push(...batch);
+    if (data.isLast || batch.length < 50) break;
+    startAt += batch.length;
+  }
+
+  return allProjects;
 }
 
 export async function getStandardIssueTypeId(projectKey: string): Promise<string> {
@@ -147,7 +161,11 @@ export async function getAssignableUsers(projectKey: string): Promise<JiraUserSu
   const users = await jiraRequest<JiraUserSummary[]>(
     route`/rest/api/3/user/assignable/search?project=${projectKey}&maxResults=50`
   );
-  return (users ?? []).filter((u) => u.active && Boolean(u.accountId));
+  const activeNonApps = (users ?? []).filter(
+    (u) => u.active && Boolean(u.accountId) && u.accountType !== 'app'
+  );
+  const humans = activeNonApps.filter((u) => !/\bbot\b/i.test(u.displayName ?? ''));
+  return humans.length > 0 ? humans : activeNonApps;
 }
 
 export async function getBlocksLinkTypeName(): Promise<string> {
@@ -471,6 +489,29 @@ export async function assertProjectPermission(
   if (!resp?.permissions?.[permission]?.havePermission) {
     throw new Error(
       `Permission denied: Jira permission ${permission} in project ${cleanKey} is required for this PointZero action.`
+    );
+  }
+}
+
+export async function hasGlobalAdminPermission(): Promise<boolean> {
+  try {
+    const resp = await jiraRequest<{
+      permissions?: Record<string, { havePermission?: boolean }>;
+    }>(
+      route`/rest/api/3/mypermissions?permissions=ADMINISTER`,
+      { authMode: 'user' }
+    );
+    return Boolean(resp?.permissions?.ADMINISTER?.havePermission);
+  } catch {
+    return false;
+  }
+}
+
+export async function assertGlobalAdminPermission(): Promise<void> {
+  const isAdmin = await hasGlobalAdminPermission();
+  if (!isAdmin) {
+    throw new Error(
+      'Permission denied: Jira global ADMINISTER permission is required to bootstrap the first operational approver.',
     );
   }
 }

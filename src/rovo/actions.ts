@@ -1,4 +1,11 @@
-import { applyMigrationsWithRetry } from '../db/migrations';
+import { ensureMigrationsOnce } from '../db/migrations';
+import { getOperationAggregate } from '../db/operation-aggregate-repository';
+import { listCoreOperationMetas } from '../db/operation-assurance-repository';
+import {
+  getOperationById,
+  listOperationTransitionEvents,
+} from '../db/operation-repository';
+import { assembleCoreOperationBundle } from '../core/reasoning/core-assurance-service';
 import {
   getLiveSessionState,
   listPlans,
@@ -9,6 +16,7 @@ import { simulateTaskSlip } from '../engine/scheduler';
 import { loadAndEvaluatePlan, LoadedPlanBundle } from '../jira/graphLoader';
 
 interface RovoActionContext {
+  installContext?: string;
   jira?: {
     projectKey?: string;
     issueKey?: string;
@@ -16,6 +24,8 @@ interface RovoActionContext {
 }
 
 interface BasePayload {
+  operationId?: string;
+  operationName?: string;
   planSlug?: string;
   projectKey?: string;
   currentTimeMin?: number | string;
@@ -49,18 +59,18 @@ function parseDelayMinutes(
   return { ok: true, value: Math.round(n) };
 }
 
-async function resolveTargetPlan(payload: BasePayload): Promise<{
+async function resolveTargetPlan(
+  payload: BasePayload,
+  context?: { installContext?: string },
+): Promise<{
   plan: PlanHeaderRow | null;
   availablePlans: PlanHeaderRow[];
   errorMessage?: string;
 }> {
   let plans: PlanHeaderRow[];
-  try {
-    plans = await listPlans();
-  } catch {
-    await applyMigrationsWithRetry(1);
-    plans = await listPlans();
-  }
+  await ensureMigrationsOnce();
+  const installationAri = extractInstallContext(payload, context) ?? undefined;
+  plans = await listPlans(undefined, installationAri);
 
   if (plans.length === 0) {
     return {
@@ -217,16 +227,135 @@ function summarizeBundle(
   };
 }
 
-export async function listCutoverPlansAction(payload: BasePayload = {}) {
+function extractInstallContext(
+  payload?: BasePayload,
+  context?: { installContext?: string },
+): string | null {
+  const raw = context?.installContext ?? payload?.context?.installContext ?? '';
+  return raw.trim() || null;
+}
+
+export async function getOperationAssuranceAction(
+  payload: BasePayload = {},
+  context?: { installContext?: string },
+) {
+  try {
+    await ensureMigrationsOnce();
+    const installationAri = extractInstallContext(payload, context);
+    if (!installationAri) {
+      return {
+        error:
+          'Installation identity context is required to query Core Operation assurance state.',
+        operations: [],
+      };
+    }
+
+    const metas = await listCoreOperationMetas(installationAri, 50);
+    const projectFilter = payload?.projectKey?.trim().toUpperCase();
+    const idFilter = payload?.operationId?.trim();
+    const nameFilter = payload?.operationName?.trim().toLowerCase();
+
+    const filteredMetas = metas.filter((m) => {
+      if (idFilter && m.operationId !== idFilter) return false;
+      if (projectFilter && m.jiraProjectKey?.toUpperCase() !== projectFilter) return false;
+      return true;
+    });
+
+    const summaries = (
+      await Promise.all(
+        filteredMetas.map(async (meta) => {
+          const op = await getOperationById(meta.operationId, installationAri);
+          if (!op) return null;
+          if (nameFilter && !op.name.toLowerCase().includes(nameFilter)) return null;
+          const [aggregate, transitionEvents] = await Promise.all([
+            getOperationAggregate(op.id, installationAri),
+            listOperationTransitionEvents(op.id, installationAri),
+          ]);
+          const bundle = await assembleCoreOperationBundle({
+            operation: op,
+            aggregate,
+            transitionEvents,
+            installationAri,
+          });
+          return {
+            operationId: op.id,
+            name: op.name,
+            lifecycle: op.lifecycle,
+            stateVersion: op.stateVersion,
+            jiraProjectKey: meta.jiraProjectKey,
+            linkedJiraKeys: meta.linkedJiraKeys,
+            decisionOutcome: bundle.latestDecision?.outcome ?? 'UNASSESSED',
+            decisionExplanation:
+              bundle.latestDecision?.explanation ??
+              'No deterministic assessment has been persisted yet.',
+            authorizationStatus: bundle.authorizationStatus,
+            authorizedBy: bundle.latestAuthorization?.actorId ?? null,
+            assessmentIsCurrent: bundle.assessmentIsCurrent,
+            dimensions: (bundle.latestAssessment?.dimensions ?? []).map((d) => ({
+              dimension: d.dimension,
+              status: d.status,
+              explanation: d.explanation,
+              blockingFindings: d.findings
+                .filter((f) => f.status === 'VIOLATED' || f.status === 'UNKNOWN')
+                .map((f) => f.message),
+            })),
+            unknownSignals: bundle.observations
+              .filter((o) => o.observation.value.type === 'UNKNOWN')
+              .map((o) => ({
+                subject: o.observation.subject,
+                reason:
+                  o.observation.value.type === 'UNKNOWN'
+                    ? o.observation.value.reason
+                    : '',
+                sourceName: o.source.name,
+                sourceType: o.source.type,
+                observedAt: o.observation.observedAt,
+              })),
+            recoveryPaths: (aggregate?.recoveryPaths ?? []).map((rp) => ({
+              id: rp.id,
+              name: rp.name,
+              triggerType: rp.trigger.type,
+              maxDurationMin: rp.maximumDurationMinutes,
+            })),
+            ledgerVerification: bundle.ledgerVerification
+              ? {
+                  valid: bundle.ledgerVerification.valid,
+                  totalEvents: bundle.ledgerVerification.totalEvents,
+                  verifiedCount: bundle.ledgerVerification.verifiedCount,
+                  sha256ChainHead: bundle.ledgerVerification.chainHead,
+                }
+              : null,
+          };
+        }),
+      )
+    ).filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    return {
+      count: summaries.length,
+      operations: summaries,
+    };
+  } catch (err) {
+    return {
+      count: 0,
+      operations: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function listCutoverPlansAction(
+  payload: BasePayload = {},
+  context?: { installContext?: string },
+) {
   try {
     const projectFilter = payload?.projectKey?.trim().toUpperCase();
-    let plans: PlanHeaderRow[];
-    try {
-      plans = await listPlans(projectFilter || undefined);
-    } catch {
-      await applyMigrationsWithRetry(1);
-      plans = await listPlans(projectFilter || undefined);
-    }
+
+    await ensureMigrationsOnce();
+    const installContext = extractInstallContext(payload, context);
+    const plans = await listPlans(projectFilter || undefined, installContext ?? undefined);
+    const coreOpsResult = installContext
+      ? await getOperationAssuranceAction(payload, { installContext }).catch(() => null)
+      : null;
 
     return {
       count: plans.length,
@@ -238,17 +367,25 @@ export async function listCutoverPlansAction(payload: BasePayload = {}) {
         rtoMinutes: p.rto_minutes,
         status: p.status,
       })),
+      ...(coreOpsResult && 'operations' in coreOpsResult
+        ? { coreOperations: coreOpsResult.operations }
+        : {}),
     };
   } catch (err) {
     return {
-      error: `Failed to list PointZero plans: ${err instanceof Error ? err.message : String(err)}`,
+      count: 0,
+      plans: [],
+      error: err instanceof Error ? err.message : String(err),
     };
   }
 }
 
-export async function evaluatePlanAction(payload: BasePayload = {}) {
+export async function evaluatePlanAction(
+  payload: BasePayload = {},
+  context?: { installContext?: string },
+) {
   try {
-    const { plan, availablePlans, errorMessage } = await resolveTargetPlan(payload);
+    const { plan, availablePlans, errorMessage } = await resolveTargetPlan(payload, context);
     if (!plan) {
       return {
         error: errorMessage ?? 'No PointZero cutover plans found.',
@@ -274,7 +411,10 @@ export async function evaluatePlanAction(payload: BasePayload = {}) {
   }
 }
 
-export async function simulateSlipAction(payload: SimulateSlipPayload) {
+export async function simulateSlipAction(
+  payload: SimulateSlipPayload,
+  context?: { installContext?: string },
+) {
   try {
     const rawTaskKey = String(payload?.taskKey ?? '').trim();
     if (!rawTaskKey) {
@@ -288,7 +428,7 @@ export async function simulateSlipAction(payload: SimulateSlipPayload) {
       return { error: parsedDelay.error };
     }
 
-    const { plan, availablePlans, errorMessage } = await resolveTargetPlan(payload ?? {});
+    const { plan, availablePlans, errorMessage } = await resolveTargetPlan(payload ?? {}, context);
     if (!plan) {
       return {
         error: errorMessage ?? 'No PointZero cutover plans found.',
@@ -373,9 +513,12 @@ export async function simulateSlipAction(payload: SimulateSlipPayload) {
   }
 }
 
-export async function getAuditBriefAction(payload: BasePayload = {}) {
+export async function getAuditBriefAction(
+  payload: BasePayload = {},
+  context?: { installContext?: string },
+) {
   try {
-    const { plan, availablePlans, errorMessage } = await resolveTargetPlan(payload);
+    const { plan, availablePlans, errorMessage } = await resolveTargetPlan(payload, context);
     if (!plan) {
       return {
         error: errorMessage ?? 'No PointZero cutover plans found.',

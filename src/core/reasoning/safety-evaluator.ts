@@ -2,6 +2,8 @@ import { DimensionAssessment, AssessmentFinding } from '../domain/assessment';
 import { Operation } from '../domain/operation';
 import { SafetyRequirement, SafetyCheck } from '../domain/safety';
 import { aggregateAssessmentStatus } from './assessment-aggregation';
+import { ClaimAssessment } from '../domain/claims';
+import { resolveClaimDependencies } from './claim-dependency';
 
 export interface SafetyContext {
   assessmentId: string;
@@ -10,6 +12,7 @@ export interface SafetyContext {
   operation: Operation;
   requirements: SafetyRequirement[];
   checks: SafetyCheck[];
+  claimAssessments: ClaimAssessment[];
 }
 
 export function evaluateSafety(context: SafetyContext): DimensionAssessment {
@@ -25,6 +28,7 @@ export function evaluateSafety(context: SafetyContext): DimensionAssessment {
       status: 'UNKNOWN',
       message: 'No safety requirements are defined; safety cannot be established.',
       reference,
+    claimAssessmentIds: [],
       evidenceObservationIds: [],
     });
   }
@@ -36,6 +40,7 @@ export function evaluateSafety(context: SafetyContext): DimensionAssessment {
         status: 'UNKNOWN',
         message: `Requirement "${requirement.name}" belongs to a different operation.`,
         reference,
+    claimAssessmentIds: [],
         evidenceObservationIds: [],
       });
       continue;
@@ -51,6 +56,7 @@ export function evaluateSafety(context: SafetyContext): DimensionAssessment {
         status: 'UNKNOWN',
         message: `No check has been recorded for safety requirement "${requirement.name}".`,
         reference,
+    claimAssessmentIds: [],
         evidenceObservationIds: [],
       });
       continue;
@@ -62,6 +68,7 @@ export function evaluateSafety(context: SafetyContext): DimensionAssessment {
         status: 'UNKNOWN',
         message: `Multiple checks exist for safety requirement "${requirement.name}"; the result is ambiguous.`,
         reference,
+    claimAssessmentIds: [],
         evidenceObservationIds: [],
       });
       continue;
@@ -69,13 +76,32 @@ export function evaluateSafety(context: SafetyContext): DimensionAssessment {
 
     const check = matchingChecks[0];
 
-    findings.push({
-      code: `SAFETY_${requirement.category}_${check.status}`,
-      status: check.status,
-      message: `${requirement.name}: ${check.explanation}`,
-      reference,
-      evidenceObservationIds: check.evidenceObservationIds,
-    });
+    const resolved = resolveClaimDependencies(
+  check.status,
+  check.requiredClaimAssessmentIds,
+  context.claimAssessments,
+  {
+    operationId: context.operation.id,
+    evaluatedAt: context.evaluatedAt,
+    operationStateVersion: context.operation.stateVersion,
+    reasoningVersion: context.reasoningVersion,
+  },
+);
+
+findings.push({
+  code: `SAFETY_${requirement.category}_${resolved.status}`,
+  status: resolved.status,
+  message: `${requirement.name}: ${check.explanation}`,
+  reference,
+  claimAssessmentIds: resolved.claimAssessmentIds,
+  evidenceObservationIds: [
+    ...new Set([
+      ...check.evidenceObservationIds,
+      ...resolved.evidenceObservationIds,
+    ]),
+  ],
+});
+
   }
 
   return {

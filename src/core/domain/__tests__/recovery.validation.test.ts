@@ -46,6 +46,7 @@ const check: RecoveryPrerequisiteCheck = {
   prerequisiteId: 'backup-available',
   status: 'SATISFIED',
   explanation: 'Backup integrity was verified.',
+    requiredClaimAssessmentIds: [],
   evidenceObservationIds: ['observation-1'],
 };
 
@@ -136,6 +137,27 @@ describe('validateRecoveryPrerequisiteCheck', () => {
   it('rejects empty evidence references', () => {
     const invalid = { ...check, evidenceObservationIds: [' '] };
     expect(validateRecoveryPrerequisiteCheck(invalid).some(issue => issue.code === 'MISSING_RECOVERY_CHECK_EVIDENCE_ID')).toBe(true);
+  });
+    it('rejects empty required claim assessment IDs', () => {
+    const invalid = {
+      ...check,
+      requiredClaimAssessmentIds: [' '],
+    };
+
+    expect(
+      validateRecoveryPrerequisiteCheck(invalid).map(issue => issue.code),
+    ).toContain('EMPTY_REQUIRED_CLAIM_ASSESSMENT_ID');
+  });
+
+  it('rejects duplicate required claim assessment IDs', () => {
+    const invalid = {
+      ...check,
+      requiredClaimAssessmentIds: ['claim-1', 'claim-1'],
+    };
+
+    expect(
+      validateRecoveryPrerequisiteCheck(invalid).map(issue => issue.code),
+    ).toContain('DUPLICATE_REQUIRED_CLAIM_ASSESSMENT_ID');
   });
 });
 

@@ -1,15 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { invoke } from '../bridge';
-import { ReversibilityClass, TaskPhase } from '../types';
+import { pointzeroApi } from '../services/pointzeroApi';
+import { ImportCandidateIssue, ReversibilityClass, TaskPhase } from '../types';
 
-interface ImportCandidate {
-  key: string;
-  summary: string;
-  statusName: string;
-  issueTypeName: string;
-  assigneeName: string;
-  alreadyInPlan: boolean;
-}
+type ImportCandidate = ImportCandidateIssue;
 
 interface Props {
   open: boolean;
@@ -67,15 +60,12 @@ export const ImportIssuesModal: React.FC<Props> = ({
     try {
       setSearching(true);
       setSearchError(null);
-      const res = await invoke<{ jql: string; issues: ImportCandidate[] }>(
-        'searchJiraIssuesForImport',
-        {
-          projectKey,
-          planSlug,
-          epicKey: mode === 'EPIC' ? epicKey : undefined,
-          customJql: mode === 'JQL' ? customJql : undefined,
-        }
-      );
+      const res = await pointzeroApi.searchJiraIssuesForImport({
+        projectKey,
+        planSlug,
+        epicKey: mode === 'EPIC' ? epicKey : undefined,
+        customJql: mode === 'JQL' ? customJql : undefined,
+      });
       setActiveJql(res.jql);
       setCandidates(res.issues);
       setSelectedKeys([]);

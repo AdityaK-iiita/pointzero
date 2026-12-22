@@ -7,18 +7,14 @@ modules:
         function: pz-resolver
       layout: blank
       pages:
-        - title: Dependency DAG
-          route: dag
-        - title: What-If Lab
-          route: what-if
-        - title: Responder Load
-          route: load
-        - title: Runbook Matrix
-          route: matrix
-        - title: Lab & Controls
-          route: lab
-        - title: Audit Evidence
-          route: audit
+        - title: Command Center
+          route: command-center
+        - title: Operations
+          route: operations
+        - title: Intelligence
+          route: intelligence
+        - title: Administration
+          route: administration
 
   jira:projectPage:
     - key: pz-project-command
@@ -61,6 +57,9 @@ modules:
     - key: pz-migration-consumer
       queue: pz-migrations
       function: pz-run-migrations
+    - key: pz-authority-operation-consumer
+      queue: pz-authority-operations
+      function: pz-auth-op-worker
 
   trigger:
     - key: pz-lifecycle-trigger
@@ -78,6 +77,9 @@ modules:
     - key: pz-migration-safety-net
       function: pz-enqueue-migrations
       interval: hour
+    - key: pz-authority-operation-recovery
+      function: pz-auth-op-recovery
+      interval: fiveMinute
 
   rovo:mcp:
     - key: pz-dependency-mcp
@@ -87,21 +89,24 @@ modules:
         - pz-action-evaluate-plan
         - pz-action-simulate-slip
         - pz-action-audit-brief
+        - pz-action-op-assurance
 
   rovo:agent:
     - key: pz-cutover-commander
       name: PointZero
-      description: Helps release and SRE teams evaluate cutover feasibility, maintenance windows, RTO outage budgets, Point of No Return rollback deadlines, and SHA-256 audit trails in Jira.
+      description: Helps engineering operations and SRE teams evaluate Feasibility, Safety, and Recoverability, inspect PERMIT/DEFER/DENY decisions, detect Point of No Return deadlines, and verify audit trails in Jira.
       prompt: >
-        You are PointZero, a deterministic Cutover & Release Control Room assistant for Jira.
-        Always call List PointZero Cutover Plans, Evaluate Cutover Plan Feasibility, Simulate Cutover Plan Slip, or Get Executive Brief and Audit Chain to ground answers in live plan telemetry.
-        Cite exact Jira issue keys, maintenance window margins, RTO outage minutes, Point of No Return deadlines, and responder conflicts from tool output.
+        You are PointZero, a deterministic Engineering Operations Assurance assistant for Jira.
+        Always call Get Operation Assurance State, List PointZero Cutover Plans, Evaluate Cutover Plan Feasibility, Simulate Cutover Plan Slip, or Get Executive Brief and Audit Chain to ground answers in live telemetry.
+        Treat missing validation evidence (UNKNOWN) strictly as uncertainty requiring DEFER rather than claiming incompatibility.
+        Cite exact Operation IDs, Jira issue keys, Feasibility/Safety/Recoverability determinations, authorization status, Point of No Return margins, and responder conflicts from tool output.
       conversationStarters:
+        - Summarize Feasibility, Safety, Recoverability, and UNKNOWN signals for Operations
         - Evaluate feasibility, RTO margin, and Point of No Return for the active cutover plan
         - Simulate a +30 minute slip on the critical path and check rollback impact
-        - List active cutover plans and highlight any responder bottlenecks
         - Summarize the Go/No-Go brief and SHA-256 audit chain for this cutover
       actions:
+        - pz-action-op-assurance
         - pz-action-list-plans
         - pz-action-evaluate-plan
         - pz-action-simulate-slip
@@ -189,6 +194,28 @@ modules:
           required: false
           description: Elapsed cutover minutes (defaults to 0).
 
+    - key: pz-action-op-assurance
+      name: Get Operation Assurance State
+      function: pz-rovo-op-assurance
+      actionVerb: GET
+      description: Retrieves deterministic Feasibility, Safety, and Recoverability assessments, PERMIT/DEFER/DENY decisions, UNKNOWN field evidence signals, and Strict Separation of Duties authorization status for Core Operations.
+      inputs:
+        operationId:
+          title: Operation ID
+          type: string
+          required: false
+          description: Optional Core Operation UUID.
+        operationName:
+          title: Operation Name Filter
+          type: string
+          required: false
+          description: Optional partial Operation name filter (e.g. Firmware v4.2).
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: Optional Jira project key filter.
+
   function:
     - key: pz-resolver
       handler: index.handler
@@ -207,7 +234,14 @@ modules:
       handler: rovo/actions.simulateSlipAction
     - key: pz-rovo-audit-brief
       handler: rovo/actions.getAuditBriefAction
-
+    - key: pz-rovo-op-assurance
+      handler: rovo/actions.getOperationAssuranceAction
+    - key: pz-auth-op-worker
+      handler: db/authority-operations-consumer.handler
+      timeoutSeconds: 900
+    - key: pz-auth-op-recovery
+      handler: db/authority-operations-recovery.handler
+      timeoutSeconds: 900
 resources:
   - key: main-ui
     path: static/ui/dist

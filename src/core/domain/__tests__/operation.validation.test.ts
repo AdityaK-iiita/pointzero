@@ -135,6 +135,7 @@ describe("operation recovery validation", () => {
     prerequisiteId: "backup-available",
     status: "SATISFIED",
     explanation: "Backup integrity verified.",
+    requiredClaimAssessmentIds: [],
     evidenceObservationIds: ["observation-1"],
   };
 

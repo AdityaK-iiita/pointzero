@@ -56,6 +56,7 @@ const check: RecoveryPrerequisiteCheck = {
   prerequisiteId: 'backup',
   status: 'SATISFIED',
   explanation: 'Backup restore test passed.',
+    requiredClaimAssessmentIds: [],
   evidenceObservationIds: ['obs-1'],
 };
 
@@ -71,6 +72,7 @@ const context = (
   tasks,
   recoveryPaths,
   prerequisiteChecks,
+  claimAssessments: []
 });
 
 describe('evaluateRecoverability', () => {

@@ -81,6 +81,21 @@ describe('analyzeResourceCapacity', () => {
     const operationTask = { ...task('task-1', 10, 15, 20), requiredResources: [{ resourceId: 'database', requiredUnits: 1 }] };
     expect(analyzeResourceCapacity([operationTask], [{ resourceId: 'database', availableUnits: 2 }])).toEqual([]);
   });
+
+  it('allows shared resources across strictly sequential FINISH_TO_START tasks', () => {
+    const first = { ...task('task-1', 10, 15, 20), requiredResources: [{ resourceId: 'firmware-eng', requiredUnits: 1 }] };
+    const second = {
+      ...task('task-2', 10, 15, 20),
+      dependencies: [{ predecessorTaskId: 'task-1', relationship: 'FINISH_TO_START' as const }],
+      requiredResources: [{ resourceId: 'firmware-eng', requiredUnits: 1 }],
+    };
+    const third = {
+      ...task('task-3', 10, 15, 20),
+      dependencies: [{ predecessorTaskId: 'task-2', relationship: 'FINISH_TO_START' as const }],
+      requiredResources: [{ resourceId: 'firmware-eng', requiredUnits: 1 }],
+    };
+    expect(analyzeResourceCapacity([first, second, third], [{ resourceId: 'firmware-eng', availableUnits: 1 }])).toEqual([]);
+  });
 });
 
 

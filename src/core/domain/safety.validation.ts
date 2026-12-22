@@ -34,6 +34,21 @@ export function validateSafetyCheck(check: SafetyCheck): SafetyValidationIssue[]
   if (!check.explanation.trim()) issues.push({ code: 'MISSING_SAFETY_CHECK_EXPLANATION', field: 'explanation', message: 'Safety check explanation is required.' });
   if (check.evidenceObservationIds.some(id => !id.trim())) issues.push({ code: 'EMPTY_SAFETY_EVIDENCE_ID', field: 'evidenceObservationIds', message: 'Evidence IDs cannot be empty.' });
   if (new Set(check.evidenceObservationIds).size !== check.evidenceObservationIds.length) issues.push({ code: 'DUPLICATE_SAFETY_EVIDENCE', field: 'evidenceObservationIds', message: 'Evidence IDs must be unique.' });
+  if (check.requiredClaimAssessmentIds.some(id => !id.trim())) {
+  issues.push({
+    code: 'EMPTY_REQUIRED_CLAIM_ASSESSMENT_ID',
+    field: 'requiredClaimAssessmentIds',
+    message: 'Required claim assessment IDs cannot be empty.',
+  });
+}
+
+if (new Set(check.requiredClaimAssessmentIds).size !== check.requiredClaimAssessmentIds.length) {
+  issues.push({
+    code: 'DUPLICATE_REQUIRED_CLAIM_ASSESSMENT_ID',
+    field: 'requiredClaimAssessmentIds',
+    message: 'Required claim assessment IDs must be unique.',
+  });
+}
 
   return issues;
 }

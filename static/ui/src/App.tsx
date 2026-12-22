@@ -1,31 +1,72 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { router, view } from '@forge/bridge';
-import { invoke } from './bridge';
 import { AddTaskModal } from './components/AddTaskModal';
-import { AuditEvidenceView } from './components/AuditEvidenceView';
-import { FeasibilityBanner } from './components/FeasibilityBanner';
 import { ImportIssuesModal } from './components/ImportIssuesModal';
 import { IssuePanelView } from './components/IssuePanelView';
-import { LiveWarRoomBar } from './components/LiveWarRoomBar';
 import { PlanModal } from './components/PlanModal';
+import { GuardrailRequest, PnrGuardrailModal } from './components/PnrGuardrailModal';
+import { ControlRoomShell } from './components/control-room/ControlRoomShell';
+import { OverviewSection } from './components/control-room/OverviewSection';
+import { ConfigurationSection } from './components/control-room/ConfigurationSection';
+import { AssessmentSection } from './components/control-room/AssessmentSection';
+import { ExecutionSection } from './components/control-room/ExecutionSection';
+import { RecoverySection } from './components/control-room/RecoverySection';
+import { EvidenceSection } from './components/control-room/EvidenceSection';
+import { GlobalNav } from './components/shell/GlobalNav';
+import { PointZeroLogo } from './components/shell/PointZeroLogo';
+import { IssueContextDrawer } from './components/shell/IssueContextDrawer';
+import { ContextualGuideDrawer } from './components/help/ContextualGuideDrawer';
+import { GuideTopicId } from './content/userGuides';
+import { CommandCenterView } from './components/views/CommandCenterView';
+
+const OperationsListView = lazy(() =>
+  import('./components/views/OperationsListView').then((m) => ({
+    default: m.OperationsListView,
+  }))
+);
+const IntelligenceView = lazy(() =>
+  import('./components/views/IntelligenceView').then((m) => ({
+    default: m.IntelligenceView,
+  }))
+);
+const AdministrationView = lazy(() =>
+  import('./components/views/AdministrationView').then((m) => ({
+    default: m.AdministrationView,
+  }))
+);
+const OperationWizardView = lazy(() =>
+  import('./components/views/OperationWizardView').then((m) => ({
+    default: m.OperationWizardView,
+  }))
+);
+import { pointzeroApi } from './services/pointzeroApi';
 import {
-  GuardrailRequest,
-  PnrGuardrailModal,
-} from './components/PnrGuardrailModal';
-import { PnrTimelineBar } from './components/PnrTimelineBar';
-import { ResponderLoadStrip } from './components/ResponderLoadStrip';
-import { RunbookMatrix } from './components/RunbookMatrix';
-import { TopologicalDag } from './components/TopologicalDag';
-import { WhatIfSimulator } from './components/WhatIfSimulator';
+  coreBundleToOperationRecord,
+  planBundleToOperationRecord,
+} from './utils/operationAdapter';
 import {
   AuditReportResponse,
+  BackendClaim,
+  BackendEvidenceReference,
+  BackendEvidenceSourceType,
+  BackendObservationValue,
+  BackendOperationAggregate,
+  BackendOperationalTask,
+  BackendRecoveryPath,
+  BackendRecoveryPrerequisiteCheck,
+  BackendSafetyCheck,
+  BackendSafetyRequirement,
+  ControlRoomSection,
+  CoreAuditReportResponse,
+  CoreOperationHistoryResponse,
+  CoreOperationResponse,
+  GlobalDestination,
   JiraProjectSummary,
   JiraUserSummary,
   LoadedPlanBundle,
+  OperationLifecycle,
+  OperationRecord,
   PlanHeaderRow,
-  ResourceConflict,
-  ReversibilityClass,
-  TaskPhase,
 } from './types';
 
 interface ForgeViewContext {
@@ -37,18 +78,74 @@ interface ForgeViewContext {
   };
 }
 
+const CORE_OP_IDS_STORAGE = 'pz_core_operation_ids_v1';
+
+function readStoredCoreOperationIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(CORE_OP_IDS_STORAGE);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredCoreOperationIds(ids: string[]) {
+  try {
+    window.localStorage.setItem(CORE_OP_IDS_STORAGE, JSON.stringify([...new Set(ids)]));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export default function App() {
   const [ctx, setCtx] = useState<ForgeViewContext | null>(null);
+  const [forgeAvailable, setForgeAvailable] = useState<boolean>(false);
+  const [booting, setBooting] = useState<boolean>(true);
+  const [initialLoadDone, setInitialLoadDone] = useState<boolean>(false);
+  const [actorAccountId, setActorAccountId] = useState<string | null>(null);
+  const [isVerifiedApprover, setIsVerifiedApprover] = useState<boolean | null>(null);
+  const [approverCount, setApproverCount] = useState<number | null>(null);
+  const [isGlobalAdmin, setIsGlobalAdmin] = useState<boolean>(false);
+
+  // Navigation state
+  const [destination, setDestination] = useState<GlobalDestination>('COMMAND_CENTER');
+  const [activeOperationId, setActiveOperationId] = useState<string | null>(null);
+  const [controlSection, setControlSection] = useState<ControlRoomSection>('OVERVIEW');
+  const [wizardOpen, setWizardOpen] = useState<boolean>(false);
+  const [inspectedIssue, setInspectedIssue] = useState<{
+    operationId: string;
+    issueKey: string;
+  } | null>(null);
+  const [guideOpen, setGuideOpen] = useState<boolean>(false);
+  const [guideTopicId, setGuideTopicId] = useState<GuideTopicId>('COMMAND_CENTER');
+
+  // Backend-loaded Jira & Cutover Plan state
   const [projects, setProjects] = useState<JiraProjectSummary[]>([]);
   const [selectedProject, setSelectedProject] = useState<string>('');
   const [plans, setPlans] = useState<PlanHeaderRow[]>([]);
-  const [activePlanId, setActivePlanId] = useState<string>('');
-  const [bundle, setBundle] = useState<LoadedPlanBundle | null>(null);
+  const [bundlesByPlanId, setBundlesByPlanId] = useState<
+    Record<string, LoadedPlanBundle>
+  >({});
+  const [auditsByPlanId, setAuditsByPlanId] = useState<
+    Record<string, AuditReportResponse>
+  >({});
   const [assignableUsers, setAssignableUsers] = useState<JiraUserSummary[]>([]);
 
-  // Interactive, Modal & Lab states
-  const [labOpen, setLabOpen] = useState<boolean>(false);
-  const [showSimDrawer, setShowSimDrawer] = useState<boolean>(false);
+  // Backend-loaded Core Operations state (keyed by operationId)
+  const [coreResponsesById, setCoreResponsesById] = useState<
+    Record<string, CoreOperationResponse>
+  >({});
+  const [coreHistoriesById, setCoreHistoriesById] = useState<
+    Record<string, CoreOperationHistoryResponse>
+  >({});
+  const [coreAuditsById, setCoreAuditsById] = useState<
+    Record<string, CoreAuditReportResponse>
+  >({});
+
+  // Interactive Cutover, Simulation, Clock & Modal States
   const [simBundle, setSimBundle] = useState<LoadedPlanBundle | null>(null);
   const [simTaskKey, setSimTaskKey] = useState<string>('');
   const [simDelayMin, setSimDelayMin] = useState<number>(0);
@@ -56,56 +153,94 @@ export default function App() {
   const [planModalMode, setPlanModalMode] = useState<'CREATE' | 'EDIT' | null>(null);
   const [addTaskOpen, setAddTaskOpen] = useState<boolean>(false);
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [showJudgeGuide, setShowJudgeGuide] = useState<boolean>(true);
 
-  // Live War-Room & Clock states
   const [currentTimeMin, setCurrentTimeMin] = useState<number>(0);
   const [dryRunClockOverride, setDryRunClockOverride] = useState<boolean>(false);
   const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(true);
   const [isBackgroundSyncing, setIsBackgroundSyncing] = useState<boolean>(false);
   const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number | null>(null);
 
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'DAG' | 'WHAT_IF' | 'LOAD' | 'MATRIX' | 'LAB' | 'AUDIT'>('DAG');
+  const [loadingWorkspace, setLoadingWorkspace] = useState<boolean>(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  const evalGenerationRef = useRef<number>(0);
+  const bgSyncInFlightRef = useRef<boolean>(false);
+  const forgeHistoryRef = useRef<{ push?: (path: string) => void } | null>(null);
+
+  const navigateToDestination = (dest: GlobalDestination) => {
+    setGuideOpen(false);
+    setWizardOpen(false);
+    setActiveOperationId(null);
+    setDestination(dest);
+    const routeMap: Record<GlobalDestination, string> = {
+      COMMAND_CENTER: '/command-center',
+      OPERATIONS: '/operations',
+      INTELLIGENCE: '/intelligence',
+      ADMINISTRATION: '/administration',
+    };
+    if (
+      ctx?.moduleKey === 'pz-command-center' &&
+      typeof forgeHistoryRef.current?.push === 'function'
+    ) {
+      try {
+        forgeHistoryRef.current.push(routeMap[dest]);
+      } catch {
+        // ignore history push errors outside Forge globalPage context
+      }
+    }
+  };
+
+  // Sync Forge manifest globalPage routes (command-center, operations, intelligence, administration)
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    const syncTabFromPathname = (pathname: string) => {
+    const syncRoute = (pathname: string) => {
       const seg = pathname.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
-      if (seg === 'what-if' || seg === 'whatif') {
-        setActiveTab('WHAT_IF');
-      } else if (seg === 'load' || seg === 'responder-load') {
-        setActiveTab('LOAD');
-      } else if (seg === 'matrix' || seg === 'runbook-matrix') {
-        setActiveTab('MATRIX');
-      } else if (seg === 'lab' || seg === 'controls') {
-        setActiveTab('LAB');
-      } else if (seg === 'audit' || seg === 'audit-evidence') {
-        setActiveTab('AUDIT');
-        void handleExportAudit();
-      } else if (seg === 'dag' || seg === 'dependency-dag') {
-        setActiveTab('DAG');
+      if (seg === 'command-center') {
+        setWizardOpen(false);
+        setActiveOperationId(null);
+        setDestination('COMMAND_CENTER');
+      } else if (seg === 'operations') {
+        setWizardOpen(false);
+        setActiveOperationId(null);
+        setDestination('OPERATIONS');
+      } else if (seg === 'intelligence') {
+        setWizardOpen(false);
+        setActiveOperationId(null);
+        setDestination('INTELLIGENCE');
+      } else if (seg === 'administration') {
+        setWizardOpen(false);
+        setActiveOperationId(null);
+        setDestination('ADMINISTRATION');
       }
     };
 
     view
       .createHistory()
       .then((history) => {
-        if (history?.location?.pathname) {
-          syncTabFromPathname(history.location.pathname);
-        }
+        forgeHistoryRef.current = history as { push?: (path: string) => void };
+        if (history?.location?.pathname) syncRoute(history.location.pathname);
         if (typeof history?.listen === 'function') {
-          const stop = history.listen((loc: { pathname?: string } | string) => {
-            const p = typeof loc === 'string' ? loc : loc?.pathname;
-            if (p) syncTabFromPathname(p);
+          const stop = (
+            history.listen as (
+              cb: (
+                update: { pathname?: string; location?: { pathname?: string } } | string
+              ) => void
+            ) => (() => void) | void
+          )((loc) => {
+            const p =
+              typeof loc === 'string'
+                ? loc
+                : loc?.location?.pathname ?? loc?.pathname;
+            if (p) syncRoute(p);
           });
           if (typeof stop === 'function') unlisten = stop;
         }
       })
       .catch(() => {
         if (typeof window !== 'undefined' && window.location?.pathname) {
-          syncTabFromPathname(window.location.pathname);
+          syncRoute(window.location.pathname);
         }
       });
 
@@ -114,146 +249,190 @@ export default function App() {
     };
   }, []);
 
-  const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [auditReport, setAuditReport] = useState<AuditReportResponse | null>(null);
-
-  const clearSimulation = () => {
-    setSimBundle(null);
-    setSimDelayMin(0);
-  };
-
-  // In Live Mode without an explicit Dry-Run override, omit currentTimeMin so
-  // the backend computes exact elapsed wall-clock minutes from T0.
-  const getEvalTimeArg = (): number | undefined =>
-    bundle?.liveSession?.active && !dryRunClockOverride
-      ? undefined
-      : currentTimeMin;
-
-  const applyReturnedBundle = (next: LoadedPlanBundle) => {
-    setBundle(next);
-    setLastSyncedAtMs(Date.now());
-    if (typeof next.evaluatedTimeMin === 'number') {
-      setCurrentTimeMin(next.evaluatedTimeMin);
-    }
-    if (!simTaskKey && next.templateKeyMap?.T4) {
-      setSimTaskKey(next.templateKeyMap.T4);
+  const refreshApproverStatus = async () => {
+    try {
+      const status = await pointzeroApi.getAuthorityStatus();
+      setIsVerifiedApprover(status.isApprover);
+      setActorAccountId(status.currentActorAccountId);
+      setApproverCount(status.approverCount);
+      setIsGlobalAdmin(status.isGlobalAdmin);
+    } catch {
+      setIsVerifiedApprover(false);
     }
   };
 
+  // Detect Forge context & bootstrap real backend connectivity
   useEffect(() => {
-    view.getContext().then((c) => {
-      const typed = c as ForgeViewContext;
-      setCtx(typed);
-      if (typed.extension?.project?.key) {
-        setSelectedProject(typed.extension.project.key);
-      }
-    });
+    let cancelled = false;
+    view
+      .getContext()
+      .then(async (c) => {
+        if (cancelled) return;
+        const typed = c as ForgeViewContext;
+        setCtx(typed);
+        setForgeAvailable(true);
+        if (typed.extension?.project?.key) {
+          setSelectedProject(typed.extension.project.key);
+        }
+        if (typed.moduleKey !== 'pz-issue-ops-panel') {
+          try {
+            await pointzeroApi.ping();
+            const [list] = await Promise.all([
+              pointzeroApi.listProjects(),
+              refreshApproverStatus(),
+            ]);
+            if (!cancelled) {
+              setProjects(list);
+              if (!typed.extension?.project?.key && list.length > 0) {
+                setSelectedProject(list[0].key);
+              }
+            }
+          } catch (e) {
+            if (!cancelled) {
+              setErrorMsg(
+                e instanceof Error ? e.message : 'Failed to connect to Forge backend.'
+              );
+            }
+          } finally {
+            if (!cancelled) setBooting(false);
+          }
+        } else {
+          setBooting(false);
+          setInitialLoadDone(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setForgeAvailable(false);
+          setBooting(false);
+          setInitialLoadDone(true);
+          setErrorMsg(
+            'Atlassian Forge bridge is unavailable outside Jira. Open PointZero inside Jira to connect to the live backend.'
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  useEffect(() => {
-    if (!ctx || ctx.moduleKey === 'pz-issue-ops-panel') return;
-    invoke<JiraProjectSummary[]>('listProjects')
-      .then((list) => {
-        setProjects(list);
-        if (!selectedProject && list.length > 0) {
-          setSelectedProject(list[0].key);
-        }
-      })
-      .catch((e) => setErrorMsg(e instanceof Error ? e.message : 'Failed to list projects'));
-  }, [ctx]);
-
-  useEffect(() => {
-    if (!selectedProject || ctx?.moduleKey === 'pz-issue-ops-panel') return;
-    setErrorMsg(null);
-    clearSimulation();
-    Promise.all([
-      invoke<PlanHeaderRow[]>('listPlans', { projectKey: selectedProject }),
-      invoke<JiraUserSummary[]>('getAssignableUsers', { projectKey: selectedProject }),
-    ])
-      .then(([planList, users]) => {
-        setPlans(planList);
-        setAssignableUsers(users);
-        if (planList.length > 0) {
-          setActivePlanId(planList[0].id);
-        } else {
-          setActivePlanId('');
-          setBundle(null);
-        }
-      })
-      .catch((e) => setErrorMsg(e instanceof Error ? e.message : 'Failed to load plans'));
-  }, [selectedProject, ctx]);
-
-  const evalGenerationRef = useRef<number>(0);
-  const bgSyncInFlightRef = useRef<boolean>(false);
-  const activePlanIdRef = useRef(activePlanId);
-  activePlanIdRef.current = activePlanId;
-
-  // Any in-flight mutation invalidates older background auto-sync polls
-  useEffect(() => {
-    if (busyAction && busyAction !== 'loading') {
-      evalGenerationRef.current += 1;
-    }
-  }, [busyAction]);
-
-  const refreshEvaluation = async (
-    planId = activePlanId,
-    timeMin?: number,
-    options?: { silent?: boolean }
-  ) => {
-    if (!planId) return;
-    const isSilent = Boolean(options?.silent);
-    if (isSilent && bgSyncInFlightRef.current) return;
-
-    const requestGen = isSilent
-      ? evalGenerationRef.current
-      : ++evalGenerationRef.current;
-
+  const loadCoreOperations = async () => {
+    const nextOps: Record<string, CoreOperationResponse> = {};
     try {
-      if (isSilent) {
-        bgSyncInFlightRef.current = true;
-        setIsBackgroundSyncing(true);
-      } else {
-        setBusyAction('loading');
-        setErrorMsg(null);
-        clearSimulation();
+      const listed = await pointzeroApi.listOperations();
+      for (const bundle of listed.operations) {
+        nextOps[bundle.operation.id] = bundle;
       }
-      const data = await invoke<LoadedPlanBundle>('loadPlanEvaluation', {
-        planId,
-        currentTimeMin: timeMin,
-      });
-      if (
-        requestGen !== evalGenerationRef.current ||
-        activePlanIdRef.current !== planId
-      ) {
-        return;
+      if (listed.operations.length > 0) {
+        writeStoredCoreOperationIds(listed.operations.map((b) => b.operation.id));
       }
-      applyReturnedBundle(data);
+    } catch {
+      // Fall back to local index only if listing failed
+      const ids = readStoredCoreOperationIds();
+      const results = await Promise.all(
+        ids.map(async (id) => {
+          try {
+            return await pointzeroApi.getOperation(id);
+          } catch {
+            return null;
+          }
+        })
+      );
+      for (const item of results) {
+        if (item) nextOps[item.operation.id] = item;
+      }
+    }
+
+    setCoreResponsesById(nextOps);
+  };
+
+  const refreshWorkspace = async (projectKey = selectedProject) => {
+    if (!forgeAvailable || ctx?.moduleKey === 'pz-issue-ops-panel') return;
+    setLoadingWorkspace(true);
+    setErrorMsg(null);
+    try {
+      const jobs: Array<Promise<void>> = [loadCoreOperations()];
+      if (projectKey) {
+        jobs.push(
+          (async () => {
+            const [planList, users] = await Promise.all([
+              pointzeroApi.listPlans(projectKey),
+              pointzeroApi.getAssignableUsers(projectKey),
+            ]);
+            setPlans(planList);
+            setAssignableUsers(users);
+            const entries = await Promise.all(
+              planList.map(async (pl) => {
+                const bundle = await pointzeroApi.loadPlanEvaluation({ planId: pl.id });
+                return [pl.id, bundle] as const;
+              })
+            );
+            setBundlesByPlanId(Object.fromEntries(entries));
+            setLastSyncedAtMs(Date.now());
+          })()
+        );
+      }
+      await Promise.all(jobs);
     } catch (e) {
-      if (!isSilent && requestGen === evalGenerationRef.current) {
-        setErrorMsg(e instanceof Error ? e.message : 'Evaluation failed');
-      }
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to load workspace data from backend.');
     } finally {
-      if (isSilent) {
-        bgSyncInFlightRef.current = false;
-        setIsBackgroundSyncing(false);
-      } else {
-        setBusyAction(null);
-      }
+      setLoadingWorkspace(false);
+      setInitialLoadDone(true);
     }
   };
 
   useEffect(() => {
-    if (activePlanId) {
-      setDryRunClockOverride(false);
-      void refreshEvaluation(activePlanId, undefined);
+    if (forgeAvailable && ctx?.moduleKey !== 'pz-issue-ops-panel') {
+      void refreshWorkspace(selectedProject);
     }
-  }, [activePlanId]);
+  }, [forgeAvailable, selectedProject, ctx?.moduleKey]);
 
-  // Silent 15-second Jira auto-sync while Live War Room is active
-  const isLiveActive = Boolean(bundle?.liveSession?.active);
+  // Combine Core Operations and Cutover Plans from authoritative backend records
+  const operations = useMemo<OperationRecord[]>(() => {
+    const coreOps = Object.values(coreResponsesById).map((res) =>
+      coreBundleToOperationRecord(
+        res,
+        coreHistoriesById[res.operation.id] ?? null
+      )
+    );
+    const planOps = plans
+      .map((pl) => bundlesByPlanId[pl.id])
+      .filter((b): b is LoadedPlanBundle => Boolean(b))
+      .map((bundle) =>
+        planBundleToOperationRecord(bundle, auditsByPlanId[bundle.plan.id])
+      );
+    return [...coreOps, ...planOps];
+  }, [coreResponsesById, coreHistoriesById, plans, bundlesByPlanId, auditsByPlanId]);
+
+  const activeOperation = useMemo(
+    () => operations.find((op) => op.id === activeOperationId) ?? null,
+    [operations, activeOperationId]
+  );
+
+  // Sync simulation/clock defaults when switching active record
   useEffect(() => {
-    if (!isLiveActive || !autoSyncEnabled || !activePlanId) return;
+    if (activeOperation?.cutoverBundle?.evaluatedTimeMin !== undefined) {
+      setCurrentTimeMin(activeOperation.cutoverBundle.evaluatedTimeMin);
+    } else {
+      setCurrentTimeMin(0);
+    }
+    setSimBundle(null);
+    setSimDelayMin(0);
+    if (activeOperation?.cutoverBundle?.templateKeyMap?.T4) {
+      setSimTaskKey(activeOperation.cutoverBundle.templateKeyMap.T4);
+    } else if (activeOperation?.cutoverBundle?.tasks[0]) {
+      setSimTaskKey(activeOperation.cutoverBundle.tasks[0].key);
+    } else {
+      setSimTaskKey('');
+    }
+  }, [activeOperationId]);
+
+  // Live War-Room 15s background polling
+  const activeBundle = activeOperation?.cutoverBundle;
+  const isLiveActive = Boolean(activeBundle?.liveSession?.active);
+  useEffect(() => {
+    if (!forgeAvailable || !isLiveActive || !autoSyncEnabled || !activeBundle) return;
+    const planId = activeBundle.plan.id;
     const id = window.setInterval(() => {
       if (
         bgSyncInFlightRef.current ||
@@ -266,17 +445,14 @@ export default function App() {
       ) {
         return;
       }
-      void refreshEvaluation(
-        activePlanId,
-        dryRunClockOverride ? currentTimeMin : undefined,
-        { silent: true }
-      );
+      void refreshLiveBundle(planId, dryRunClockOverride ? currentTimeMin : undefined, true);
     }, 15000);
     return () => window.clearInterval(id);
   }, [
+    forgeAvailable,
     isLiveActive,
     autoSyncEnabled,
-    activePlanId,
+    activeBundle?.plan.id,
     busyAction,
     simBundle,
     guardrail,
@@ -287,11 +463,95 @@ export default function App() {
     currentTimeMin,
   ]);
 
+  // Jira Issue Panel Entry Point
   if (ctx?.moduleKey === 'pz-issue-ops-panel') {
     const issueKey = ctx.extension?.issue?.key ?? '';
     const projectKey = ctx.extension?.project?.key ?? '';
     return <IssuePanelView issueKey={issueKey} projectKey={projectKey} />;
   }
+
+  const getEvalTimeArg = (): number | undefined =>
+    activeBundle?.liveSession?.active && !dryRunClockOverride ? undefined : currentTimeMin;
+
+  const applyReturnedBundle = (next: LoadedPlanBundle) => {
+    setBundlesByPlanId((prev) => ({ ...prev, [next.plan.id]: next }));
+    setLastSyncedAtMs(Date.now());
+    if (typeof next.evaluatedTimeMin === 'number') {
+      setCurrentTimeMin(next.evaluatedTimeMin);
+    }
+  };
+
+  const refreshLiveBundle = async (
+    planId: string,
+    timeMin?: number,
+    silent = false
+  ) => {
+    if (silent && bgSyncInFlightRef.current) return;
+    const reqGen = silent ? evalGenerationRef.current : ++evalGenerationRef.current;
+    try {
+      if (silent) {
+        bgSyncInFlightRef.current = true;
+        setIsBackgroundSyncing(true);
+      } else {
+        setBusyAction('loading');
+        setErrorMsg(null);
+      }
+      const data = await pointzeroApi.loadPlanEvaluation({
+        planId,
+        currentTimeMin: timeMin,
+      });
+      if (reqGen === evalGenerationRef.current) {
+        applyReturnedBundle(data);
+      }
+    } catch (e) {
+      if (!silent) setErrorMsg(e instanceof Error ? e.message : 'Evaluation failed.');
+    } finally {
+      if (silent) {
+        bgSyncInFlightRef.current = false;
+        setIsBackgroundSyncing(false);
+      } else {
+        setBusyAction(null);
+      }
+    }
+  };
+
+  const loadCoreOperationById = async (operationId: string) => {
+    setBusyAction('load-core-op');
+    setErrorMsg(null);
+    try {
+      const [opRes, histRes] = await Promise.all([
+        pointzeroApi.getOperation(operationId),
+        pointzeroApi.listOperationHistory(operationId),
+      ]);
+      setCoreResponsesById((prev) => ({ ...prev, [operationId]: opRes }));
+      setCoreHistoriesById((prev) => ({ ...prev, [operationId]: histRes }));
+      writeStoredCoreOperationIds([...readStoredCoreOperationIds(), operationId]);
+      setActiveOperationId(operationId);
+      setControlSection('OVERVIEW');
+      setToastMsg(`Loaded Core Operation ${operationId.slice(0, 8)} (v${opRes.operation.stateVersion}).`);
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to load Operation from backend.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const refreshCoreOperation = async (operationId: string) => {
+    setBusyAction('load-core-history');
+    setErrorMsg(null);
+    try {
+      const [opRes, histRes] = await Promise.all([
+        pointzeroApi.getOperation(operationId),
+        pointzeroApi.listOperationHistory(operationId),
+      ]);
+      setCoreResponsesById((prev) => ({ ...prev, [operationId]: opRes }));
+      setCoreHistoriesById((prev) => ({ ...prev, [operationId]: histRes }));
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to refresh Operation state.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const openIssueInJira = (issueKey: string) => {
     const url = ctx?.siteUrl
@@ -300,237 +560,337 @@ export default function App() {
     void router.open(url);
   };
 
-  const handleSeedDemo = async () => {
+  const openOperation = (opId: string, section: ControlRoomSection = 'OVERVIEW') => {
+    setGuideOpen(false);
+    setWizardOpen(false);
+    setActiveOperationId(opId);
+    setControlSection(section);
+    const targetOp = operations.find((o) => o.id === opId);
+    if (section === 'EVIDENCE') {
+      if (targetOp?.cutoverBundle) {
+        void handleExportAudit(targetOp.cutoverBundle.plan.id);
+      } else if (targetOp?.sourceKind === 'CORE_BACKEND') {
+        void refreshCoreOperation(targetOp.id);
+        void handleExportCoreAudit(targetOp.id);
+      }
+    }
+  };
+
+  const handleSeedDemoPlan = async () => {
     if (!selectedProject) return;
+    setBusyAction('seeding');
+    setErrorMsg(null);
     try {
-      setBusyAction('seeding');
-      setErrorMsg(null);
-      clearSimulation();
-      setDryRunClockOverride(false);
-      const seeded = await invoke<LoadedPlanBundle>('seedDemoPlan', {
-        projectKey: selectedProject,
-        forceNew: plans.length > 0,
-      });
-      applyReturnedBundle(seeded);
-      setActivePlanId(seeded.plan.id);
-      setCurrentTimeMin(0);
-      const updatedPlans = await invoke<PlanHeaderRow[]>('listPlans', {
-        projectKey: selectedProject,
-      });
-      setPlans(updatedPlans);
-      setToastMsg(`Seeded 14 real Jira issues and 15 Blocks links into ${selectedProject}.`);
+      const seeded = await pointzeroApi.seedDemoPlan(selectedProject, plans.length > 0);
+      await refreshWorkspace(selectedProject);
+      setActiveOperationId(seeded.plan.id);
+      setControlSection('OVERVIEW');
+      setToastMsg(`Seeded 14 Jira issues and 15 Blocks links into ${selectedProject}.`);
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Seeding failed');
+      setErrorMsg(e instanceof Error ? e.message : 'Seeding failed.');
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleSavePlan = async (values: {
-    planSlug: string;
-    name: string;
-    windowMinutes: number;
-    rtoMinutes: number;
-  }) => {
-    if (!selectedProject) return;
+  const handleSaveCoreConfiguration = async (payload: {
+    expectedAggregateVersion?: number;
+    tasks: BackendOperationalTask[];
+    recoveryPaths: BackendRecoveryPath[];
+    prerequisiteChecks: BackendRecoveryPrerequisiteCheck[];
+    jiraProjectKey?: string | null;
+    linkedJiraKeys?: string[];
+    window?: { earliestStartAt: string; latestFinishAt: string } | null;
+    resourceCapacities?: Array<{ resourceId: string; availableUnits: number }>;
+  }): Promise<boolean> => {
+    if (!activeOperation || activeOperation.sourceKind !== 'CORE_BACKEND') return false;
+    setBusyAction('configure-op');
+    setErrorMsg(null);
     try {
-      setBusyAction('save-plan');
-      setErrorMsg(null);
-      const saved = await invoke<PlanHeaderRow>('createOrUpdatePlan', {
-        projectKey: selectedProject,
-        ...values,
+      await pointzeroApi.configureOperation({
+        operationId: activeOperation.id,
+        ...payload,
       });
-      const updatedPlans = await invoke<PlanHeaderRow[]>('listPlans', {
-        projectKey: selectedProject,
-      });
-      setPlans(updatedPlans);
-      setActivePlanId(saved.id);
-      setPlanModalMode(null);
-      await refreshEvaluation(saved.id, getEvalTimeArg());
-      setToastMsg(`Saved "${saved.name}" (${saved.window_minutes}m window / ${saved.rto_minutes}m RTO).`);
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Failed to save plan');
+      await refreshCoreOperation(activeOperation.id);
+      setToastMsg('Saved Core Operation configuration revision to backend.');
+      return true;
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleCreateTask = async (values: {
-    summary: string;
-    phase: TaskPhase;
-    plannedMinutes: number;
-    reversibility: ReversibilityClass;
-    consumesRto: boolean;
-    assigneeAccountId: string | null;
-    resourceRole: string;
-    predecessorKeys: string[];
-  }) => {
-    if (!bundle) return;
+  const handleConfigureOperationSafety = async (payload: {
+    requirements: BackendSafetyRequirement[];
+    checks: BackendSafetyCheck[];
+    claims: BackendClaim[];
+  }): Promise<boolean> => {
+    if (!activeOperation || activeOperation.sourceKind !== 'CORE_BACKEND') return false;
+    setBusyAction('configure-safety');
+    setErrorMsg(null);
     try {
-      setBusyAction('create-task');
-      setErrorMsg(null);
-      clearSimulation();
-      const res = await invoke<LoadedPlanBundle & { createdKey: string }>('createPlanTask', {
-        planId: bundle.plan.id,
-        currentTimeMin: getEvalTimeArg(),
-        ...values,
+      const res = await pointzeroApi.configureOperationSafety({
+        operationId: activeOperation.id,
+        ...payload,
       });
-      applyReturnedBundle(res);
-      setAddTaskOpen(false);
-      setSelectedKey(res.createdKey);
-      setToastMsg(`Created Jira issue ${res.createdKey} and linked it into ${bundle.plan.plan_slug}.`);
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Failed to create Jira task');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleImportIssues = async (values: {
-    issueKeys: string[];
-    defaultPhase: TaskPhase;
-    defaultPlannedMinutes: number;
-    defaultReversibility: ReversibilityClass;
-    defaultConsumesRto: boolean;
-  }) => {
-    if (!bundle) return;
-    try {
-      setBusyAction('import-issues');
-      setErrorMsg(null);
-      clearSimulation();
-      const res = await invoke<LoadedPlanBundle & { importedCount: number }>(
-        'importJiraIssuesToPlan',
-        {
-          planId: bundle.plan.id,
-          currentTimeMin: getEvalTimeArg(),
-          ...values,
-        }
-      );
-      applyReturnedBundle(res);
-      setImportModalOpen(false);
+      await refreshCoreOperation(activeOperation.id);
       setToastMsg(
-        `Imported ${res.importedCount} existing Jira issue${res.importedCount === 1 ? '' : 's'} into ${bundle.plan.plan_slug}.`
+        `Saved safety rules (v${res.safetyConfig.safetyVersion}) — Decision: ${res.decisionRecord.decision.outcome}.`
       );
+      return true;
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Failed to import Jira issues');
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to save safety configuration.');
+      return false;
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleUpdateTaskMeta = async (
-    issueKey: string,
-    patch: {
-      phase?: TaskPhase;
-      plannedMinutes?: number;
-      reversibility?: ReversibilityClass;
-      consumesRto?: boolean;
+  const handleRecordOperationObservation = async (payload: {
+    sourceType?: BackendEvidenceSourceType;
+    sourceName?: string;
+    reference: BackendEvidenceReference;
+    subject: string;
+    value: BackendObservationValue;
+    supersedesObservationId?: string | null;
+  }): Promise<boolean> => {
+    if (!activeOperation || activeOperation.sourceKind !== 'CORE_BACKEND') return false;
+    setBusyAction('record-observation');
+    setErrorMsg(null);
+    try {
+      const res = await pointzeroApi.recordOperationObservation({
+        operationId: activeOperation.id,
+        ...payload,
+      });
+      await refreshCoreOperation(activeOperation.id);
+      setToastMsg(
+        `Recorded observation for "${payload.subject}" — Decision updated: ${res.decisionRecord.decision.outcome}.`
+      );
+      return true;
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to record observation.');
+      return false;
+    } finally {
+      setBusyAction(null);
     }
+  };
+
+  const handleEvaluateCoreOperation = async () => {
+    if (!activeOperation || activeOperation.sourceKind !== 'CORE_BACKEND') return;
+    setBusyAction('evaluate-core');
+    setErrorMsg(null);
+    try {
+      const decRec = await pointzeroApi.evaluateCoreOperation(activeOperation.id);
+      await refreshCoreOperation(activeOperation.id);
+      setToastMsg(
+        `Assessed Feasibility, Safety & Recoverability — Decision: ${decRec.decision.outcome}.`
+      );
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Evaluation failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAuthorizeCoreOperation = async (explanation: string) => {
+    if (!activeOperation || activeOperation.sourceKind !== 'CORE_BACKEND') return;
+    setBusyAction('authorize-core');
+    setErrorMsg(null);
+    try {
+      await pointzeroApi.authorizeCoreOperation({
+        operationId: activeOperation.id,
+        explanation,
+      });
+      await refreshCoreOperation(activeOperation.id);
+      setToastMsg('Operation authorized by independent Operational Approver.');
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Authorization rejected.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRevokeCoreAuthorization = async (authorizationId: string, reason: string) => {
+    if (!activeOperation || activeOperation.sourceKind !== 'CORE_BACKEND') return;
+    setBusyAction('revoke-core-auth');
+    setErrorMsg(null);
+    try {
+      await pointzeroApi.revokeCoreOperationAuthorization({
+        operationId: activeOperation.id,
+        authorizationId,
+        reason,
+      });
+      await refreshCoreOperation(activeOperation.id);
+      setToastMsg('Authorization revoked and recorded in audit trail.');
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Revocation failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUpdateCoreTaskStatus = async (
+    taskId: string,
+    targetLifecycle: BackendOperationalTask['lifecycle'],
+    expectedAggregateVersion: number,
+    overrideReason?: string
   ) => {
-    if (!bundle) return;
+    if (!activeOperation || activeOperation.sourceKind !== 'CORE_BACKEND') return;
+    setBusyAction(`core-task-${taskId}`);
+    setErrorMsg(null);
     try {
-      setBusyAction(`meta-${issueKey}`);
-      setErrorMsg(null);
-      clearSimulation();
-      const updated = await invoke<LoadedPlanBundle>('updateTaskScheduleMeta', {
-        planId: bundle.plan.id,
-        issueKey,
-        currentTimeMin: getEvalTimeArg(),
-        ...patch,
+      await pointzeroApi.updateCoreTaskStatus({
+        operationId: activeOperation.id,
+        taskId,
+        targetLifecycle,
+        expectedAggregateVersion,
+        overrideReason,
       });
-      applyReturnedBundle(updated);
-      setToastMsg(`Updated ${issueKey} cutover metadata — schedule and RTO recalculated.`);
+      await refreshCoreOperation(activeOperation.id);
+      setToastMsg(`Updated task ${taskId} → ${targetLifecycle}.`);
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : `Failed to update ${issueKey}`);
+      setErrorMsg(e instanceof Error ? e.message : 'Task lifecycle update rejected.');
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleToggleCycleTest = async () => {
-    if (!bundle) return;
+  const handleSeedFlagshipScenario = async () => {
+    setBusyAction('seed-flagship');
+    setErrorMsg(null);
     try {
-      setBusyAction('cycle-test');
-      setErrorMsg(null);
-      clearSimulation();
-      const res = await invoke<
-        LoadedPlanBundle & { cycleTestAction: 'INJECTED' | 'CLEARED'; cycleEdge: string }
-      >('toggleCyclePreflightTest', {
-        planId: bundle.plan.id,
-        currentTimeMin: getEvalTimeArg(),
-      });
-      applyReturnedBundle(res);
-      setActiveTab('DAG');
+      const seeded = await pointzeroApi.seedFlagshipFirmwareScenario(
+        selectedProject || undefined
+      );
+      await loadCoreOperations();
+      setActiveOperationId(seeded.operation.id);
+      setControlSection('OVERVIEW');
+      const jiraCount = seeded.linkedJiraIssues?.length ?? seeded.linkedJiraKeys?.length ?? seeded.meta?.linkedJiraKeys.length ?? 0;
+      if (seeded.jiraSyncWarning) {
+        setErrorMsg(seeded.jiraSyncWarning);
+      }
       setToastMsg(
-        res.cycleTestAction === 'INJECTED'
-          ? `Injected circular Jira Blocks link (${res.cycleEdge}) — Preflight Gate blocked cutover.`
-          : `Removed circular Jira link (${res.cycleEdge}) — Schedule restored.`
+        `Ready: Firmware v4.2 Rollout (${seeded.decisionRecord.decision.outcome})${
+          jiraCount > 0 ? ` with ${jiraCount} linked Jira issues.` : '.'
+        }`
       );
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Cycle preflight test failed');
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to seed Flagship scenario.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleExecuteCoreRecoveryPath = async (
+    recoveryPathId: string,
+    expectedStateVersion: number,
+    reason: string
+  ) => {
+    if (!activeOperation || activeOperation.sourceKind !== 'CORE_BACKEND') return;
+    setBusyAction(`recover-core-${recoveryPathId}`);
+    setErrorMsg(null);
+    try {
+      const updated = await pointzeroApi.executeCoreRecoveryPath({
+        operationId: activeOperation.id,
+        recoveryPathId,
+        expectedStateVersion,
+        reason,
+      });
+      await refreshCoreOperation(activeOperation.id);
+      setToastMsg(
+        `Activated recovery path — Operation is now ${updated.lifecycle} (v${updated.stateVersion}).`
+      );
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Recovery activation failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTransitionCoreLifecycle = async (
+    targetLifecycle: OperationLifecycle,
+    expectedStateVersion: number,
+    reason: string
+  ) => {
+    if (!activeOperation || activeOperation.sourceKind !== 'CORE_BACKEND') return;
+    setBusyAction('transition-core');
+    setErrorMsg(null);
+    try {
+      const updated = await pointzeroApi.transitionOperation({
+        operationId: activeOperation.id,
+        targetLifecycle,
+        expectedStateVersion,
+        reason,
+      });
+      await refreshCoreOperation(activeOperation.id);
+      setToastMsg(
+        `Transitioned Operation → ${updated.lifecycle} (stateVersion v${updated.stateVersion}).`
+      );
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleSimulateSlip = async (issueKey: string, delayMinutes: number) => {
-    if (!bundle) return;
     setSimTaskKey(issueKey);
     setSimDelayMin(delayMinutes);
+    if (!activeOperation?.cutoverBundle) return;
     try {
       setBusyAction('simulating');
       setErrorMsg(null);
-      const preview = await invoke<LoadedPlanBundle>('loadPlanEvaluation', {
-        planId: bundle.plan.id,
+      const preview = await pointzeroApi.loadPlanEvaluation({
+        planId: activeOperation.cutoverBundle.plan.id,
         currentTimeMin: getEvalTimeArg(),
         simulatedSlip: { issueKey, delayMinutes },
       });
       setSimBundle(preview);
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'What-if simulation failed');
+      setErrorMsg(e instanceof Error ? e.message : 'Simulation failed.');
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleResolveConflict = async (
-    conflict: ResourceConflict,
-    newAccountId?: string,
-    newRoleName?: string
+  const handleRecordSlip = async (
+    issueKey: string,
+    deltaMin: number,
+    replaceAbsolute = false
   ) => {
-    if (!bundle) return;
+    if (!activeOperation?.cutoverBundle) return;
+    const task = activeOperation.cutoverBundle.tasks.find((t) => t.key === issueKey);
+    const nextSlip = replaceAbsolute
+      ? Math.max(0, deltaMin)
+      : Math.max(0, (task?.reportedSlipMin ?? 0) + deltaMin);
     try {
-      setBusyAction(`reassign-${conflict.delayedTaskKey}`);
+      setBusyAction(`slip-${issueKey}`);
       setErrorMsg(null);
-      clearSimulation();
-      const updated = await invoke<LoadedPlanBundle>('reassignTaskOwner', {
-        planId: bundle.plan.id,
-        issueKey: conflict.delayedTaskKey,
-        newAccountId,
-        newRoleName,
+      setSimBundle(null);
+      const updated = await pointzeroApi.recordTaskSlip({
+        planId: activeOperation.cutoverBundle.plan.id,
+        issueKey,
+        reportedSlipMin: nextSlip,
         currentTimeMin: getEvalTimeArg(),
+        reason: `Operator logged ${nextSlip}m slip variance`,
       });
       applyReturnedBundle(updated);
-      setToastMsg(`Reassigned ${conflict.delayedTaskKey} — bottleneck eliminated and RTO recalculated.`);
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Reassignment failed');
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to record slip.');
     } finally {
       setBusyAction(null);
     }
   };
 
-  const executeTransition = async (
+  const executeTransitionTask = async (
     issueKey: string,
     targetStatus: 'TODO' | 'IN_PROGRESS' | 'DONE',
     overrideReason?: string
   ) => {
-    if (!bundle) return;
+    if (!activeOperation?.cutoverBundle) return;
     try {
       setBusyAction(`status-${issueKey}`);
       setErrorMsg(null);
-      clearSimulation();
-      const updated = await invoke<LoadedPlanBundle>('transitionTaskStatus', {
-        planId: bundle.plan.id,
+      setSimBundle(null);
+      const updated = await pointzeroApi.transitionTaskStatus({
+        planId: activeOperation.cutoverBundle.plan.id,
         issueKey,
         targetStatus,
         currentTimeMin: getEvalTimeArg(),
@@ -539,18 +899,18 @@ export default function App() {
       applyReturnedBundle(updated);
       setGuardrail(null);
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Jira status transition failed');
+      setErrorMsg(e instanceof Error ? e.message : 'Jira task transition failed.');
     } finally {
       setBusyAction(null);
     }
   };
 
-  const requestTransition = (
+  const requestTransitionTask = (
     issueKey: string,
     targetStatus: 'TODO' | 'IN_PROGRESS' | 'DONE'
   ) => {
-    if (!bundle) return;
-    const task = bundle.tasks.find((t) => t.key === issueKey);
+    if (!activeOperation?.cutoverBundle) return;
+    const task = activeOperation.cutoverBundle.tasks.find((t) => t.key === issueKey);
     if (!task) return;
 
     if (targetStatus === 'IN_PROGRESS') {
@@ -558,8 +918,10 @@ export default function App() {
         setGuardrail({ kind: 'IRREVERSIBLE_START', task });
         return;
       }
-      const statusByKey = new Map(bundle.tasks.map((t) => [t.key, t.status]));
-      const incomplete = task.predecessors.filter((pk) => statusByKey.get(pk) !== 'DONE');
+      const statusMap = new Map(
+        activeOperation.cutoverBundle.tasks.map((t) => [t.key, t.status])
+      );
+      const incomplete = task.predecessors.filter((pk) => statusMap.get(pk) !== 'DONE');
       if (incomplete.length > 0) {
         setGuardrail({
           kind: 'OUT_OF_ORDER_START',
@@ -570,766 +932,791 @@ export default function App() {
       }
     }
 
-    void executeTransition(issueKey, targetStatus);
+    void executeTransitionTask(issueKey, targetStatus);
   };
 
-  const handleRecordSlip = async (
-    issueKey: string,
-    deltaMin: number,
-    replaceAbsolute = false
-  ) => {
-    if (!bundle) return;
-    const task = bundle.tasks.find((t) => t.key === issueKey);
-    const nextSlip = replaceAbsolute
-      ? Math.max(0, deltaMin)
-      : Math.max(0, (task?.reportedSlipMin ?? 0) + deltaMin);
-    try {
-      setBusyAction(`slip-${issueKey}`);
-      setErrorMsg(null);
-      clearSimulation();
-      const updated = await invoke<LoadedPlanBundle>('recordTaskSlip', {
-        planId: bundle.plan.id,
-        issueKey,
-        reportedSlipMin: nextSlip,
-        currentTimeMin: getEvalTimeArg(),
-        reason: `Operator logged ${nextSlip}m total slip variance`,
-      });
-      applyReturnedBundle(updated);
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Failed to log slip');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const executeAbortRollback = async (reason: string) => {
-    if (!bundle) return;
-    try {
-      setBusyAction('abort');
-      clearSimulation();
-      const updated = await invoke<LoadedPlanBundle>('triggerAbortRollback', {
-        planId: bundle.plan.id,
-        currentTimeMin: getEvalTimeArg(),
-        reason,
-      });
-      applyReturnedBundle(updated);
-      setGuardrail(null);
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Abort failed');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const executeReset = async () => {
-    if (!bundle) return;
-    try {
-      setBusyAction('reset');
-      clearSimulation();
-      setDryRunClockOverride(false);
-      const updated = await invoke<LoadedPlanBundle>('resetPlanExecution', {
-        planId: bundle.plan.id,
-      });
-      applyReturnedBundle(updated);
-      setCurrentTimeMin(0);
-      setGuardrail(null);
-      setToastMsg('Reset all plan tasks to To Do and cleared simulation clock.');
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Reset failed');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleConfirmGuardrail = (reason: string) => {
-    if (!guardrail) return;
-    if (guardrail.kind === 'ABORT_ROLLBACK') {
-      void executeAbortRollback(reason);
-    } else if (guardrail.kind === 'RESET_EXECUTION') {
-      void executeReset();
-    } else {
-      void executeTransition(guardrail.task.key, 'IN_PROGRESS', reason);
-    }
-  };
-
-  const handleReset = () => {
-    if (!bundle) return;
-    const nonTodoCount = bundle.tasks.filter((t) => t.status !== 'TODO').length;
-    setGuardrail({
-      kind: 'RESET_EXECUTION',
-      planName: bundle.plan.name,
-      nonTodoCount,
-      isLiveActive: Boolean(bundle.liveSession?.active),
-    });
-  };
-
-  const handleStartLiveCutover = async () => {
-    if (!bundle) return;
-    try {
-      setBusyAction('live-start');
-      setErrorMsg(null);
-      clearSimulation();
-      setDryRunClockOverride(false);
-      const updated = await invoke<LoadedPlanBundle>('startLiveCutover', {
-        planId: bundle.plan.id,
-      });
-      applyReturnedBundle(updated);
-      setToastMsg('Live Cutover T0 locked in SHA-256 ledger. Auto-syncing Jira every 15s.');
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Failed to start live cutover');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleStopLiveCutover = async () => {
-    if (!bundle) return;
-    try {
-      setBusyAction('live-stop');
-      setErrorMsg(null);
-      clearSimulation();
-      setDryRunClockOverride(false);
-      const updated = await invoke<LoadedPlanBundle>('stopLiveCutover', {
-        planId: bundle.plan.id,
-      });
-      applyReturnedBundle(updated);
-      setToastMsg('Live Cutover ended and final elapsed time logged to SHA-256 ledger.');
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Failed to end live cutover');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleCalibrate = async () => {
-    if (!bundle) return;
-    try {
-      setBusyAction('calibrate');
-      setErrorMsg(null);
-      const res = await invoke<{
-        updatedKeys: Array<{ key: string; oldMin: number; newMin: number }>;
-      }>('calibrateFromActuals', { planId: bundle.plan.id });
-      setToastMsg(
-        res.updatedKeys.length > 0
-          ? `Calibrated ${res.updatedKeys.length} Jira task estimate(s) from actual execution timings.`
-          : 'No completed tasks with timing variance found to calibrate yet.'
-      );
-      await refreshEvaluation(bundle.plan.id, getEvalTimeArg());
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Calibration failed');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleExportAudit = async () => {
-    if (!bundle) return;
+  const handleExportAudit = async (planIdOverride?: string) => {
+    const planId = planIdOverride ?? activeOperation?.cutoverBundle?.plan.id;
+    if (!planId) return;
     try {
       setBusyAction('export');
-      const res = await invoke<AuditReportResponse>('exportAuditMarkdown', {
-        planId: bundle.plan.id,
-        currentTimeMin: getEvalTimeArg(),
-      });
-      setAuditReport(res);
-      setActiveTab('AUDIT');
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Audit verification failed');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handlePostBriefToJira = async (issueKey: string) => {
-    if (!bundle) return;
-    try {
-      setBusyAction('post-jira');
       setErrorMsg(null);
-      await invoke('postEvidenceCommentToJira', {
-        planId: bundle.plan.id,
-        issueKey,
-        currentTimeMin: getEvalTimeArg(),
-      });
-      const refreshed = await invoke<AuditReportResponse>('exportAuditMarkdown', {
-        planId: bundle.plan.id,
-        currentTimeMin: getEvalTimeArg(),
-      });
-      setAuditReport(refreshed);
-      setToastMsg(`Posted signed PointZero evidence panel directly to Jira issue ${issueKey}.`);
+      const res = await pointzeroApi.exportAuditMarkdown(planId, getEvalTimeArg());
+      setAuditsByPlanId((prev) => ({ ...prev, [planId]: res }));
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Failed to post comment to Jira');
+      setErrorMsg(e instanceof Error ? e.message : 'Audit verification failed.');
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleDownloadAuditFile = (markdown: string) => {
-    if (!bundle) return;
-    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `pointzero-audit-${bundle.plan.plan_slug}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setToastMsg(`Downloaded pointzero-audit-${bundle.plan.plan_slug}.md`);
+  const handleExportCoreAudit = async (opIdOverride?: string) => {
+    const opId =
+      opIdOverride ??
+      (activeOperation?.sourceKind === 'CORE_BACKEND' ? activeOperation.id : undefined);
+    if (!opId) return;
+    try {
+      setBusyAction('export-core');
+      setErrorMsg(null);
+      const res = await pointzeroApi.exportCoreOperationMarkdown(opId);
+      setCoreAuditsById((prev) => ({ ...prev, [opId]: res }));
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Core ledger verification failed.');
+    } finally {
+      setBusyAction(null);
+    }
   };
 
-  const displayBundle = simBundle ?? bundle;
-  const selectedTask = displayBundle?.tasks.find((t) => t.key === selectedKey) ?? null;
-  const hasCycle = Boolean(displayBundle?.evaluation.cyclePath?.length);
-  const conflictCount = displayBundle?.evaluation.resourceConflicts.length ?? 0;
-  const labHasActiveState =
-    currentTimeMin > 0 || Boolean(simBundle) || hasCycle || dryRunClockOverride;
+  const openGuide = (topicId: GuideTopicId) => {
+    setGuideTopicId(topicId);
+    setGuideOpen(true);
+  };
+
+  const activeCoreAggregate: BackendOperationAggregate | null =
+    activeOperation?.sourceKind === 'CORE_BACKEND'
+      ? coreResponsesById[activeOperation.id]?.aggregate ?? null
+      : null;
+
+  if (booting || (forgeAvailable && !initialLoadDone)) {
+    return (
+      <div className="pz-shell">
+        <div className="pz-boot-screen" role="status" aria-live="polite">
+          <div className="pz-boot-card">
+            <PointZeroLogo variant="light" size="md" />
+            <div className="pz-boot-spinner" aria-hidden="true" />
+            <h2>Setting up PointZero workspace…</h2>
+            <p>
+              Connecting to Jira projects, Operational Approvers, and Forge SQL assurance ledger.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="pz-app">
-      {/* Clean Executive Top Bar */}
-      <header className="pz-header">
-        <div className="pz-brand">
-          <div className="pz-logo">P0</div>
-          <div>
-            <h1>PointZero</h1>
-            <p>Capacity-Aware Cutover Planning · Live Abort Guardrails · Jira-Native</p>
-          </div>
-        </div>
+    <div className="pz-shell">
+      <GlobalNav
+        activeDestination={destination}
+        inControlRoom={Boolean(activeOperationId)}
+        inWizard={wizardOpen}
+        forgeAvailable={forgeAvailable}
+        actorAccountId={actorAccountId}
+        isVerifiedApprover={isVerifiedApprover}
+        approverCount={approverCount}
+        projects={projects}
+        selectedProject={selectedProject}
+        onSelectProject={setSelectedProject}
+        onSelectDestination={navigateToDestination}
+        onStartCreateWizard={() => {
+          setGuideOpen(false);
+          setActiveOperationId(null);
+          setWizardOpen(true);
+        }}
+      />
 
-        <div className="pz-controls">
-          <select
-            value={selectedProject}
-            onChange={(e) => setSelectedProject(e.target.value)}
-            aria-label="Jira Project"
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.key}>
-                {p.key} — {p.name}
-              </option>
-            ))}
-          </select>
-
-
-          {plans.length > 0 && (
-            <select
-              value={activePlanId}
-              onChange={(e) => setActivePlanId(e.target.value)}
-              aria-label="Cutover Plan"
-            >
-              {plans.map((pl) => (
-                <option key={pl.id} value={pl.id}>
-                  {pl.plan_slug} ({pl.window_minutes}m / RTO {pl.rto_minutes}m)
-                </option>
-              ))}
-            </select>
-          )}
-
-          <button
-            className="pz-btn"
-            onClick={() => setPlanModalMode('CREATE')}
-            disabled={!selectedProject || Boolean(busyAction)}
-          >
-            + New Plan
-          </button>
-
-          {bundle && (
-            <button
-              className="pz-btn"
-              onClick={() => void refreshEvaluation(bundle.plan.id, getEvalTimeArg())}
-              disabled={Boolean(busyAction)}
-              title="Sync live issue statuses and links from Jira"
-            >
-              Sync
-            </button>
-          )}
-        </div>
-      </header>
-
-      {errorMsg && (
-        <div className="pz-error-banner" role="alert">
-          <span>{errorMsg}</span>
-          <button
-            className="pz-close"
-            onClick={() => setErrorMsg(null)}
-            aria-label="Dismiss error"
-          >
-            ×
-          </button>
-        </div>
-      )}
-      {toastMsg && (
-        <div className="pz-toast-banner">
-          <span>{toastMsg}</span>
-          <button className="pz-close" onClick={() => setToastMsg(null)}>×</button>
-        </div>
-      )}
-
-      {!bundle || !displayBundle ? (
-        <div className="pz-empty-hero">
-          <div className="pz-empty-badge">READY IN {selectedProject || 'JIRA'}</div>
-          <h2>Verify Your Next Cutover Before Crossing the Point of No Return</h2>
-          <p>
-            PointZero reads real Jira issues, <code>Blocks</code> dependencies, and assignee
-            capacity to expose hidden RTO breaches and compute live abort deadlines.
-          </p>
-          <div className="pz-empty-pillars">
-            <div className="pz-empty-pillar">
-              <strong>1. Capacity-Aware Scheduling</strong>
-              <span>Catches responder double-booking invisible in standard Jira timelines.</span>
-            </div>
-            <div className="pz-empty-pillar">
-              <strong>2. Dual Point of No Return</strong>
-              <span>Tracks live temporal abort deadlines and locks irreversible tasks.</span>
-            </div>
-            <div className="pz-empty-pillar">
-              <strong>3. SHA-256 Audit &amp; Rovo / MCP</strong>
-              <span>Tamper-evident Forge SQL ledger with live AI Cutover Commander actions.</span>
-            </div>
-          </div>
-          <div className="pz-empty-actions">
-            <button
-              className="pz-btn pz-btn-primary pz-btn-lg"
-              onClick={handleSeedDemo}
-              disabled={!selectedProject || Boolean(busyAction)}
-            >
-              {busyAction === 'seeding'
-                ? 'Seeding 14 Real Jira Issues...'
-                : 'Launch 1-Click Core Banking Demo (14 Jira Issues)'}
-            </button>
-            <button
-              className="pz-btn pz-btn-lg"
-              onClick={() => setPlanModalMode('CREATE')}
-              disabled={!selectedProject || Boolean(busyAction)}
-            >
-              Create Custom Plan
+      <main className="pz-main">
+        {errorMsg && (
+          <div className="pz-error-banner" role="alert">
+            <span>{errorMsg}</span>
+            <button type="button" className="pz-close" onClick={() => setErrorMsg(null)}>
+              ×
             </button>
           </div>
-        </div>
-      ) : (
-        <>
+        )}
+        {toastMsg && (
+          <div className="pz-toast-banner">
+            <span>{toastMsg}</span>
+            <button type="button" className="pz-close" onClick={() => setToastMsg(null)}>
+              ×
+            </button>
+          </div>
+        )}
 
-          {/* Primary Views + Shared Right-Hand Task Inspector */}
-          {activeTab === 'DAG' && (
-            <div className="pz-workspace">
-              <TopologicalDag
-                  tasks={displayBundle.tasks}
-                  evaluation={displayBundle.evaluation}
-                  selectedKey={selectedKey}
-                  onSelectTask={setSelectedKey}
-                />
-
-
-              {selectedTask && (
-                <aside className="pz-inspector">
-                  <div className="pz-inspector-head">
-                    <div className="pz-inspector-title-row">
-                      <h3>{selectedTask.key}</h3>
-                      <button
-                        type="button"
-                        className="pz-link-btn"
-                        onClick={() => openIssueInJira(selectedTask.key)}
-                      >
-                        Open in Jira ↗
-                      </button>
-                    </div>
-                    <button className="pz-close" onClick={() => setSelectedKey(null)}>
-                      ×
-                    </button>
-                  </div>
-                  <p className="pz-inspector-summary">{selectedTask.summary}</p>
-
-                  <dl className="pz-meta-list">
-                    <dt>Phase</dt>
-                    <dd>{selectedTask.phase}</dd>
-                    <dt>Owner</dt>
-                    <dd>{selectedTask.ownerName ?? 'Unassigned'}</dd>
-                    <dt>Duration</dt>
-                    <dd>
-                      {selectedTask.plannedMinutes}m
-                      {selectedTask.reportedSlipMin ? ` (+${selectedTask.reportedSlipMin}m slip)` : ''}
-                    </dd>
-                    <dt>Reversibility</dt>
-                    <dd>{selectedTask.reversibility}</dd>
-                    <dt>Service Impact</dt>
-                    <dd>{selectedTask.consumesRto ? 'Offline (Consumes RTO)' : 'Online'}</dd>
-                    <dt>Blocked By</dt>
-                    <dd>{selectedTask.predecessors.join(', ') || 'None'}</dd>
-                    <dt>Rollback Path</dt>
-                    <dd>{selectedTask.rollbackKeys.join(', ') || 'None'}</dd>
-                  </dl>
-
-                  <div className="pz-inspector-actions">
-                    <div className="pz-action-label">Update Jira Status (t={currentTimeMin}m)</div>
-                    <div className="pz-btn-group">
-                      <button
-                        className="pz-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => requestTransition(selectedTask.key, 'TODO')}
-                      >
-                        To Do
-                      </button>
-                      <button
-                        className="pz-btn pz-btn-primary"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => requestTransition(selectedTask.key, 'IN_PROGRESS')}
-                      >
-                        Start
-                      </button>
-                      <button
-                        className="pz-btn pz-btn-success"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => requestTransition(selectedTask.key, 'DONE')}
-                      >
-                        Done
-                      </button>
-                    </div>
-
-                    <div className="pz-action-label">Log Live Slip Variance</div>
-                    <div className="pz-btn-group">
-                      <button
-                        className="pz-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => handleRecordSlip(selectedTask.key, 15)}
-                      >
-                        +15m
-                      </button>
-                      <button
-                        className="pz-btn pz-btn-danger"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => handleRecordSlip(selectedTask.key, 30)}
-                      >
-                        +30m
-                      </button>
-                      <button
-                        className="pz-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => handleRecordSlip(selectedTask.key, 0, true)}
-                      >
-                        Clear
-                      </button>
-                    </div>
-                  </div>
-                </aside>
-              )}
-            </div>
-          )}
-
-          {activeTab === 'LOAD' && (
-            <div className="pz-workspace">
-              <ResponderLoadStrip
-                  bundle={displayBundle}
-                  assignableUsers={assignableUsers}
-                  selectedKey={selectedKey}
-                  busyAction={busyAction}
-                  onSelectTask={setSelectedKey}
-                  onResolveConflict={handleResolveConflict}
-                />
-
-
-              {selectedTask && (
-                <aside className="pz-inspector">
-                  <div className="pz-inspector-head">
-                    <div className="pz-inspector-title-row">
-                      <h3>{selectedTask.key}</h3>
-                      <button
-                        type="button"
-                        className="pz-link-btn"
-                        onClick={() => openIssueInJira(selectedTask.key)}
-                      >
-                        Open in Jira ↗
-                      </button>
-                    </div>
-                    <button className="pz-close" onClick={() => setSelectedKey(null)}>
-                      ×
-                    </button>
-                  </div>
-                  <p className="pz-inspector-summary">{selectedTask.summary}</p>
-
-                  <dl className="pz-meta-list">
-                    <dt>Phase</dt>
-                    <dd>{selectedTask.phase}</dd>
-                    <dt>Owner</dt>
-                    <dd>{selectedTask.ownerName ?? 'Unassigned'}</dd>
-                    <dt>Duration</dt>
-                    <dd>
-                      {selectedTask.plannedMinutes}m
-                      {selectedTask.reportedSlipMin ? ` (+${selectedTask.reportedSlipMin}m slip)` : ''}
-                    </dd>
-                    <dt>Reversibility</dt>
-                    <dd>{selectedTask.reversibility}</dd>
-                    <dt>Service Impact</dt>
-                    <dd>{selectedTask.consumesRto ? 'Offline (Consumes RTO)' : 'Online'}</dd>
-                    <dt>Blocked By</dt>
-                    <dd>{selectedTask.predecessors.join(', ') || 'None'}</dd>
-                    <dt>Rollback Path</dt>
-                    <dd>{selectedTask.rollbackKeys.join(', ') || 'None'}</dd>
-                  </dl>
-
-                  <div className="pz-inspector-actions">
-                    <div className="pz-action-label">Update Jira Status (t={currentTimeMin}m)</div>
-                    <div className="pz-btn-group">
-                      <button
-                        className="pz-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => requestTransition(selectedTask.key, 'TODO')}
-                      >
-                        To Do
-                      </button>
-                      <button
-                        className="pz-btn pz-btn-primary"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => requestTransition(selectedTask.key, 'IN_PROGRESS')}
-                      >
-                        Start
-                      </button>
-                      <button
-                        className="pz-btn pz-btn-success"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => requestTransition(selectedTask.key, 'DONE')}
-                      >
-                        Done
-                      </button>
-                    </div>
-
-                    <div className="pz-action-label">Log Live Slip Variance</div>
-                    <div className="pz-btn-group">
-                      <button
-                        className="pz-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => handleRecordSlip(selectedTask.key, 15)}
-                      >
-                        +15m
-                      </button>
-                      <button
-                        className="pz-btn pz-btn-danger"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => handleRecordSlip(selectedTask.key, 30)}
-                      >
-                        +30m
-                      </button>
-                      <button
-                        className="pz-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => handleRecordSlip(selectedTask.key, 0, true)}
-                      >
-                        Clear
-                      </button>
-                    </div>
-                  </div>
-                </aside>
-              )}
-            </div>
-          )}
-
-          {activeTab === 'MATRIX' && (
-            <RunbookMatrix
-              bundle={displayBundle}
-              busyAction={busyAction}
-              onOpenIssue={openIssueInJira}
-              onTransition={requestTransition}
-              onUpdateMeta={handleUpdateTaskMeta}
-              onOpenImport={() => setImportModalOpen(true)}
-              onOpenAddTask={() => setAddTaskOpen(true)}
-            />
-          )}
-
-          {activeTab === 'WHAT_IF' && (
-          <>
-            <PnrTimelineBar
-                            bundle={displayBundle}
-                            currentTimeMin={currentTimeMin}
-                            isSimulating={Boolean(simBundle)}
-                          />
-            <WhatIfSimulator
-              tasks={bundle.tasks}
-              baseline={bundle}
-              simulated={simBundle}
-              simTaskKey={simTaskKey}
-              simDelayMin={simDelayMin}
-              busy={Boolean(busyAction)}
-              onSelectTask={setSimTaskKey}
-              onSimulate={handleSimulateSlip}
-              onCommitSlip={(key, delay) => void handleRecordSlip(key, delay, true)}
-              onClear={clearSimulation}
-            />
-          </>
-          )}
-
-          {activeTab === 'LAB' && (
-          <>
-            <LiveWarRoomBar
-                            liveSession={bundle.liveSession}
-                            autoSyncEnabled={autoSyncEnabled}
-                            isBackgroundSyncing={isBackgroundSyncing}
-                            lastSyncedAtMs={lastSyncedAtMs}
-                            dryRunOverrideActive={Boolean(bundle.liveSession?.active && dryRunClockOverride)}
-                            busy={Boolean(busyAction)}
-                            onStartLive={handleStartLiveCutover}
-                            onStopLive={handleStopLiveCutover}
-                            onToggleAutoSync={setAutoSyncEnabled}
-                            onReturnToLiveClock={() => {
-                              setDryRunClockOverride(false);
-                              void refreshEvaluation(bundle.plan.id, undefined);
-                            }}
-                          />
-            <section className="pz-lab-drawer">
-              <div className="pz-lab-group">
-                <span className="pz-lab-label">Dry-Run Clock</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={360}
-                  value={currentTimeMin}
-                  onChange={(e) => setCurrentTimeMin(Math.max(0, Number(e.target.value) || 0))}
-                  style={{ width: 68 }}
-                />
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={() => {
-                    setDryRunClockOverride(true);
-                    void refreshEvaluation(bundle.plan.id, currentTimeMin);
-                  }}
-                  disabled={Boolean(busyAction)}
-                >
-                  Apply t={currentTimeMin}m
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={() => {
-                    const next = currentTimeMin + 15;
-                    setDryRunClockOverride(true);
-                    setCurrentTimeMin(next);
-                    void refreshEvaluation(bundle.plan.id, next);
-                  }}
-                  disabled={Boolean(busyAction)}
-                >
-                  +15m
-                </button>
-
-              </div>
-              <div className="pz-lab-divider" />
-
-              <div className="pz-lab-group">
-                <span className="pz-lab-label">Plan &amp; Tasks</span>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={() => setPlanModalMode('EDIT')}
-                  disabled={Boolean(busyAction)}
-                >
-                  Edit Window / RTO Caps
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={() => setImportModalOpen(true)}
-                  disabled={Boolean(busyAction)}
-                >
-                  ↓ Import Existing Jira Issues
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={() => setAddTaskOpen(true)}
-                  disabled={Boolean(busyAction)}
-                >
-                  + Add Jira Task
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={handleCalibrate}
-                  disabled={Boolean(busyAction)}
-                >
-                  Calibrate from Actuals
-                </button>
-
-              </div>
-              <div className="pz-lab-divider" />
-
-              <div className="pz-lab-group">
-                <span className="pz-lab-label">Stress Tests</span>
-                <button
-                  className={`pz-btn pz-btn-sm ${hasCycle ? 'pz-btn-success' : ''}`}
-                  onClick={handleToggleCycleTest}
-                  disabled={Boolean(busyAction) || bundle.tasks.length < 2}
-                >
-                  {busyAction === 'cycle-test'
-                    ? 'Updating Jira Link...'
-                    : hasCycle
-                      ? 'Remove Cycle Link'
-                      : 'Inject Cycle Preflight Test'}
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={handleSeedDemo}
-                  disabled={Boolean(busyAction)}
-                >
-                  Seed Fresh Demo Copy
-                </button>
-                <button
-                  className="pz-btn pz-btn-sm"
-                  onClick={handleReset}
-                  disabled={Boolean(busyAction)}
-                >
-                  Reset Run
-                </button>
-              </div>
-            </section>
-          </>
-          )}
-
-          {activeTab === 'AUDIT' && (
-            <AuditEvidenceView
-              planSlug={bundle.plan.plan_slug}
-              tasks={displayBundle.tasks}
-              report={auditReport}
-              busyAction={busyAction}
-              onRefreshVerify={handleExportAudit}
-              onPostToJira={handlePostBriefToJira}
-              onOpenIssue={openIssueInJira}
-              onCopyMarkdown={(md) => {
-                navigator.clipboard?.writeText(md);
-                setToastMsg('Copied SHA-256 Audit Markdown to clipboard.');
+        {wizardOpen ? (
+          <Suspense fallback={<div className="pz-empty-card">Loading creation wizard…</div>}>
+            <OperationWizardView
+              forgeAvailable={forgeAvailable}
+              projects={projects}
+              selectedProject={selectedProject}
+              isVerifiedApprover={isVerifiedApprover}
+              approverCount={approverCount}
+              onGoToAdministration={() => {
+                setWizardOpen(false);
+                navigateToDestination('ADMINISTRATION');
               }}
-              onDownloadMarkdown={handleDownloadAuditFile}
+              onCancel={() => setWizardOpen(false)}
+              onToast={setToastMsg}
+              onCreatedCoreOperation={async (newOp, partialWarning) => {
+                writeStoredCoreOperationIds([...readStoredCoreOperationIds(), newOp.id]);
+                setWizardOpen(false);
+                await loadCoreOperationById(newOp.id);
+                if (partialWarning) {
+                  setErrorMsg(partialWarning);
+                  setControlSection('CONFIGURATION');
+                }
+              }}
+              onCreatedCutoverPlan={async (planId) => {
+                setWizardOpen(false);
+                await refreshWorkspace(selectedProject);
+                setActiveOperationId(planId);
+                setControlSection('OVERVIEW');
+              }}
             />
-          )}
+          </Suspense>
+        ) : activeOperation ? (
+          <ControlRoomShell
+            operation={activeOperation}
+            activeSection={controlSection}
+            onSelectSection={(sec) => {
+              setGuideOpen(false);
+              setControlSection(sec);
+              if (sec === 'EVIDENCE') {
+                if (activeOperation.cutoverBundle) {
+                  void handleExportAudit(activeOperation.cutoverBundle.plan.id);
+                } else if (activeOperation.sourceKind === 'CORE_BACKEND') {
+                  void refreshCoreOperation(activeOperation.id);
+                  void handleExportCoreAudit(activeOperation.id);
+                }
+              }
+            }}
+            onBackToOperations={() => navigateToDestination('OPERATIONS')}
+          >
+            {controlSection === 'OVERVIEW' && (
+              <OverviewSection
+                operation={activeOperation}
+                actorAccountId={actorAccountId}
+                isVerifiedApprover={isVerifiedApprover}
+                approverCount={approverCount}
+                busyAction={busyAction}
+                onNavigateSection={setControlSection}
+                onOpenAdministration={() => navigateToDestination('ADMINISTRATION')}
+                onOpenIssueInJira={openIssueInJira}
+                onInspectIssueContext={(issueKey) =>
+                  setInspectedIssue({ operationId: activeOperation.id, issueKey })
+                }
+                onEvaluateCoreOperation={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleEvaluateCoreOperation
+                    : undefined
+                }
+                onTransitionCoreLifecycle={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleTransitionCoreLifecycle
+                    : undefined
+                }
+                onAuthorizeCoreOperation={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleAuthorizeCoreOperation
+                    : undefined
+                }
+                onRevokeCoreAuthorization={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleRevokeCoreAuthorization
+                    : undefined
+                }
+                onOpenGuide={(id) => openGuide(id)}
+              />
+            )}
 
-          <PnrGuardrailModal
-            request={guardrail}
-            busy={Boolean(busyAction)}
-            onCancel={() => setGuardrail(null)}
-            onConfirm={handleConfirmGuardrail}
-          />
-        </>
-      )}
+            {controlSection === 'CONFIGURATION' && (
+              <ConfigurationSection
+                operation={activeOperation}
+                coreAggregate={activeCoreAggregate}
+                busyAction={busyAction}
+                onOpenIssue={openIssueInJira}
+                onTransitionTask={requestTransitionTask}
+                onUpdateTaskMeta={async (issueKey, patch) => {
+                  if (!activeOperation.cutoverBundle) return;
+                  try {
+                    setBusyAction(`meta-${issueKey}`);
+                    setErrorMsg(null);
+                    const updated = await pointzeroApi.updateTaskScheduleMeta({
+                      planId: activeOperation.cutoverBundle.plan.id,
+                      issueKey,
+                      currentTimeMin: getEvalTimeArg(),
+                      ...patch,
+                    });
+                    applyReturnedBundle(updated);
+                    setToastMsg(`Updated ${issueKey} cutover metadata.`);
+                  } catch (e) {
+                    setErrorMsg(e instanceof Error ? e.message : 'Metadata update failed.');
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+                onOpenImportIssues={
+                  activeOperation.cutoverBundle ? () => setImportModalOpen(true) : undefined
+                }
+                onOpenAddTask={
+                  activeOperation.cutoverBundle ? () => setAddTaskOpen(true) : undefined
+                }
+                onOpenPlanModal={
+                  activeOperation.cutoverBundle ? () => setPlanModalMode('EDIT') : undefined
+                }
+                onSaveCoreConfiguration={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleSaveCoreConfiguration
+                    : undefined
+                }
+                onSaveCoreSafety={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleConfigureOperationSafety
+                    : undefined
+                }
+                onReloadCoreOperation={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? () => refreshCoreOperation(activeOperation.id)
+                    : undefined
+                }
+                onOpenGuide={(id) => openGuide(id)}
+              />
+            )}
+
+            {controlSection === 'ASSESSMENT' && (
+              <AssessmentSection
+                operation={activeOperation}
+                simBundle={simBundle}
+                simTaskKey={simTaskKey}
+                simDelayMin={simDelayMin}
+                currentTimeMin={currentTimeMin}
+                busyAction={busyAction}
+                onSelectSimTask={setSimTaskKey}
+                onSimulateSlip={(k, d) => void handleSimulateSlip(k, d)}
+                onCommitSlip={(k, d) => void handleRecordSlip(k, d, true)}
+                onClearSim={() => {
+                  setSimBundle(null);
+                  setSimDelayMin(0);
+                }}
+                onEvaluateCoreOperation={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleEvaluateCoreOperation
+                    : undefined
+                }
+                onRecordCoreObservation={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleRecordOperationObservation
+                    : undefined
+                }
+                onRefreshBackend={() => {
+                  if (activeOperation.cutoverBundle) {
+                    void refreshLiveBundle(
+                      activeOperation.cutoverBundle.plan.id,
+                      getEvalTimeArg()
+                    );
+                  } else if (activeOperation.sourceKind === 'CORE_BACKEND') {
+                    void refreshCoreOperation(activeOperation.id);
+                  }
+                }}
+                onOpenGuide={(id) => openGuide(id)}
+              />
+            )}
+
+            {controlSection === 'EXECUTION' && (
+              <ExecutionSection
+                operation={activeOperation}
+                assignableUsers={assignableUsers}
+                currentTimeMin={currentTimeMin}
+                dryRunClockOverride={dryRunClockOverride}
+                autoSyncEnabled={autoSyncEnabled}
+                isBackgroundSyncing={isBackgroundSyncing}
+                lastSyncedAtMs={lastSyncedAtMs}
+                busyAction={busyAction}
+                onChangeTimeMin={setCurrentTimeMin}
+                onApplyDryRunClock={(t) => {
+                  setCurrentTimeMin(t);
+                  setDryRunClockOverride(true);
+                  if (activeOperation.cutoverBundle) {
+                    void refreshLiveBundle(activeOperation.cutoverBundle.plan.id, t);
+                  }
+                }}
+                onReturnToLiveClock={() => {
+                  setDryRunClockOverride(false);
+                  if (activeOperation.cutoverBundle) {
+                    void refreshLiveBundle(activeOperation.cutoverBundle.plan.id, undefined);
+                  }
+                }}
+                onStartLive={async () => {
+                  if (!activeOperation.cutoverBundle) return;
+                  try {
+                    setBusyAction('live-start');
+                    setErrorMsg(null);
+                    const updated = await pointzeroApi.startLiveCutover(
+                      activeOperation.cutoverBundle.plan.id
+                    );
+                    applyReturnedBundle(updated);
+                    setToastMsg('Live Cutover T0 locked in SHA-256 ledger.');
+                  } catch (e) {
+                    setErrorMsg(e instanceof Error ? e.message : 'Failed to start live cutover.');
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+                onStopLive={async () => {
+                  if (!activeOperation.cutoverBundle) return;
+                  try {
+                    setBusyAction('live-stop');
+                    setErrorMsg(null);
+                    const updated = await pointzeroApi.stopLiveCutover(
+                      activeOperation.cutoverBundle.plan.id
+                    );
+                    applyReturnedBundle(updated);
+                    setToastMsg('Live Cutover ended and logged to SHA-256 ledger.');
+                  } catch (e) {
+                    setErrorMsg(e instanceof Error ? e.message : 'Failed to stop live cutover.');
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+                onToggleAutoSync={setAutoSyncEnabled}
+                onTransitionTask={requestTransitionTask}
+                onRecordSlip={(k, d, abs) => void handleRecordSlip(k, d, abs)}
+                onResolveConflict={async (conflict, newAccountId, newRoleName) => {
+                  if (!activeOperation.cutoverBundle) return;
+                  try {
+                    setBusyAction(`reassign-${conflict.delayedTaskKey}`);
+                    setErrorMsg(null);
+                    const updated = await pointzeroApi.reassignTaskOwner({
+                      planId: activeOperation.cutoverBundle.plan.id,
+                      issueKey: conflict.delayedTaskKey,
+                      newAccountId,
+                      newRoleName,
+                      currentTimeMin: getEvalTimeArg(),
+                    });
+                    applyReturnedBundle(updated);
+                    setToastMsg(`Reassigned ${conflict.delayedTaskKey} and recalculated RCPS.`);
+                  } catch (e) {
+                    setErrorMsg(e instanceof Error ? e.message : 'Reassignment failed.');
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+                onToggleCycleTest={
+                  activeOperation.cutoverBundle
+                    ? async () => {
+                        try {
+                          setBusyAction('cycle-test');
+                          setErrorMsg(null);
+                          const res = await pointzeroApi.toggleCyclePreflightTest(
+                            activeOperation.cutoverBundle!.plan.id,
+                            getEvalTimeArg()
+                          );
+                          applyReturnedBundle(res);
+                          setToastMsg(
+                            res.cycleTestAction === 'INJECTED'
+                              ? `Injected circular Jira Blocks link (${res.cycleEdge}).`
+                              : `Removed circular Jira link (${res.cycleEdge}).`
+                          );
+                        } catch (e) {
+                          setErrorMsg(e instanceof Error ? e.message : 'Cycle test failed.');
+                        } finally {
+                          setBusyAction(null);
+                        }
+                      }
+                    : undefined
+                }
+                onCalibrate={
+                  activeOperation.cutoverBundle
+                    ? async () => {
+                        try {
+                          setBusyAction('calibrate');
+                          setErrorMsg(null);
+                          const res = await pointzeroApi.calibrateFromActuals(
+                            activeOperation.cutoverBundle!.plan.id
+                          );
+                          setToastMsg(
+                            res.updatedKeys.length > 0
+                              ? `Calibrated ${res.updatedKeys.length} Jira task estimate(s) from actuals.`
+                              : 'No completed tasks with timing variance found to calibrate.'
+                          );
+                          await refreshLiveBundle(
+                            activeOperation.cutoverBundle!.plan.id,
+                            getEvalTimeArg()
+                          );
+                        } catch (e) {
+                          setErrorMsg(e instanceof Error ? e.message : 'Calibration failed.');
+                        } finally {
+                          setBusyAction(null);
+                        }
+                      }
+                    : undefined
+                }
+                onResetExecution={
+                  activeOperation.cutoverBundle
+                    ? () => {
+                        const b = activeOperation.cutoverBundle!;
+                        setGuardrail({
+                          kind: 'RESET_EXECUTION',
+                          planName: b.plan.name,
+                          nonTodoCount: b.tasks.filter((t) => t.status !== 'TODO').length,
+                          isLiveActive: Boolean(b.liveSession?.active),
+                        });
+                      }
+                    : undefined
+                }
+                onOpenIssue={openIssueInJira}
+                onInspectIssueContext={(issueKey) =>
+                  setInspectedIssue({ operationId: activeOperation.id, issueKey })
+                }
+                onTransitionCoreLifecycle={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleTransitionCoreLifecycle
+                    : undefined
+                }
+                onUpdateCoreTaskStatus={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleUpdateCoreTaskStatus
+                    : undefined
+                }
+                onRecordCoreObservation={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleRecordOperationObservation
+                    : undefined
+                }
+                onNavigateSection={setControlSection}
+                onOpenGuide={(id) => openGuide(id)}
+              />
+            )}
+
+            {controlSection === 'RECOVERY' && (
+              <RecoverySection
+                operation={activeOperation}
+                currentTimeMin={currentTimeMin}
+                busyAction={busyAction}
+                onTriggerAbortRollback={
+                  activeOperation.cutoverBundle
+                    ? () => {
+                        const rb = activeOperation.cutoverBundle!.evaluation.rollback;
+                        setGuardrail({
+                          kind: 'ABORT_ROLLBACK',
+                          activeRollbackKeys: rb?.activeRollbackKeys ?? [],
+                          rollbackDuration: rb?.rollbackDuration ?? 0,
+                          currentTimeMin,
+                        });
+                      }
+                    : undefined
+                }
+                onExecuteCoreRecoveryPath={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? handleExecuteCoreRecoveryPath
+                    : undefined
+                }
+                onOpenGuide={(id) => openGuide(id)}
+              />
+            )}
+
+            {controlSection === 'EVIDENCE' && (
+              <EvidenceSection
+                operation={activeOperation}
+                auditReport={
+                  activeOperation.cutoverBundle
+                    ? auditsByPlanId[activeOperation.cutoverBundle.plan.id] ?? null
+                    : null
+                }
+                coreAuditReport={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? coreAuditsById[activeOperation.id] ?? null
+                    : null
+                }
+                busyAction={busyAction}
+                onRefreshVerify={() => void handleExportAudit()}
+                onRefreshCoreVerify={() => void handleExportCoreAudit()}
+                onRefreshCoreHistory={
+                  activeOperation.sourceKind === 'CORE_BACKEND'
+                    ? () => void refreshCoreOperation(activeOperation.id)
+                    : undefined
+                }
+                onPostToJira={async (issueKey) => {
+                  if (!activeOperation.cutoverBundle) return;
+                  try {
+                    setBusyAction('post-jira');
+                    setErrorMsg(null);
+                    await pointzeroApi.postEvidenceCommentToJira({
+                      planId: activeOperation.cutoverBundle.plan.id,
+                      issueKey,
+                      currentTimeMin: getEvalTimeArg(),
+                    });
+                    await handleExportAudit(activeOperation.cutoverBundle.plan.id);
+                    setToastMsg(`Posted signed evidence panel to Jira issue ${issueKey}.`);
+                  } catch (e) {
+                    setErrorMsg(e instanceof Error ? e.message : 'Failed to post Jira comment.');
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+                onOpenIssue={openIssueInJira}
+                onCopyMarkdown={(md) => {
+                  navigator.clipboard?.writeText(md);
+                  setToastMsg('Copied SHA-256 Audit Markdown to clipboard.');
+                }}
+                onDownloadMarkdown={(md) => {
+                  const slug = activeOperation.cutoverBundle?.plan.plan_slug ?? activeOperation.code;
+                  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `pointzero-audit-${slug}.md`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                onOpenGuide={(id) => openGuide(id)}
+              />
+            )}
+          </ControlRoomShell>
+        ) : (
+          <>
+            {destination === 'COMMAND_CENTER' && (
+              <CommandCenterView
+                operations={operations}
+                forgeAvailable={forgeAvailable}
+                isVerifiedApprover={isVerifiedApprover}
+                approverCount={approverCount}
+                isGlobalAdmin={isGlobalAdmin}
+                loading={loadingWorkspace}
+                errorMsg={errorMsg}
+                selectedProject={selectedProject}
+                onOpenOperation={openOperation}
+                onOpenIssueInJira={openIssueInJira}
+                onInspectIssueContext={(operationId, issueKey) =>
+                  setInspectedIssue({ operationId, issueKey })
+                }
+                onGoToOperations={() => navigateToDestination('OPERATIONS')}
+                onGoToAdministration={() => navigateToDestination('ADMINISTRATION')}
+                onStartCreateWizard={() => setWizardOpen(true)}
+                onSeedDemoPlan={
+                  forgeAvailable && selectedProject
+                    ? () => void handleSeedDemoPlan()
+                    : undefined
+                }
+                onSeedFlagshipScenario={
+                  forgeAvailable
+                    ? () => void handleSeedFlagshipScenario()
+                    : undefined
+                }
+                onRefresh={() => void refreshWorkspace(selectedProject)}
+                onOpenGuide={(id) => openGuide(id)}
+                busyAction={busyAction}
+              />
+            )}
+
+            {destination === 'OPERATIONS' && (
+              <Suspense fallback={<div className="pz-empty-card">Loading operations directory…</div>}>
+                <OperationsListView
+                  operations={operations}
+                  forgeAvailable={forgeAvailable}
+                  projects={projects}
+                  selectedProject={selectedProject}
+                  loading={loadingWorkspace}
+                  errorMsg={errorMsg}
+                  busyAction={busyAction}
+                  onSelectProject={setSelectedProject}
+                  onOpenOperation={(id) => openOperation(id, 'OVERVIEW')}
+                  onOpenIssueInJira={openIssueInJira}
+                  onInspectIssueContext={(operationId, issueKey) =>
+                    setInspectedIssue({ operationId, issueKey })
+                  }
+                  onStartCreateWizard={() => setWizardOpen(true)}
+                  onLoadOperationById={loadCoreOperationById}
+                  onSeedDemoPlan={
+                    forgeAvailable && selectedProject
+                      ? () => void handleSeedDemoPlan()
+                      : undefined
+                  }
+                  onSeedFlagshipScenario={
+                    forgeAvailable
+                      ? () => void handleSeedFlagshipScenario()
+                      : undefined
+                  }
+                  onRefreshLive={() => void refreshWorkspace(selectedProject)}
+                  onOpenGuide={(id) => openGuide(id)}
+                />
+              </Suspense>
+            )}
+
+            {destination === 'INTELLIGENCE' && (
+              <Suspense fallback={<div className="pz-empty-card">Loading intelligence…</div>}>
+                <IntelligenceView
+                  operations={operations}
+                  onOpenOperation={openOperation}
+                  onOpenGuide={(id) => openGuide(id)}
+                />
+              </Suspense>
+            )}
+
+            {destination === 'ADMINISTRATION' && (
+              <Suspense fallback={<div className="pz-empty-card">Loading administration…</div>}>
+                <AdministrationView
+                  forgeAvailable={forgeAvailable}
+                  selectedProject={selectedProject}
+                  assignableUsers={assignableUsers}
+                  onToast={setToastMsg}
+                  onAuthorityUpdated={() => void refreshApproverStatus()}
+                  onOpenGuide={(id) => openGuide(id)}
+                />
+              </Suspense>
+            )}
+          </>
+        )}
+      </main>
+
+      <IssueContextDrawer
+        issueKey={inspectedIssue?.issueKey ?? null}
+        operation={
+          inspectedIssue
+            ? operations.find((op) => op.id === inspectedIssue.operationId) ?? null
+            : null
+        }
+        onClose={() => setInspectedIssue(null)}
+        onOpenInJira={openIssueInJira}
+        onNavigateToOperation={(opId, sec) => openOperation(opId, sec)}
+      />
+
+      <ContextualGuideDrawer
+        open={guideOpen}
+        topicId={guideTopicId}
+        onClose={() => setGuideOpen(false)}
+      />
+
+      <PnrGuardrailModal
+        request={guardrail}
+        busy={Boolean(busyAction)}
+        onCancel={() => setGuardrail(null)}
+        onConfirm={async (reason) => {
+          if (!guardrail || !activeOperation?.cutoverBundle) return;
+          if (guardrail.kind === 'ABORT_ROLLBACK') {
+            try {
+              setBusyAction('abort');
+              setErrorMsg(null);
+              const updated = await pointzeroApi.triggerAbortRollback({
+                planId: activeOperation.cutoverBundle.plan.id,
+                currentTimeMin: getEvalTimeArg(),
+                reason,
+              });
+              applyReturnedBundle(updated);
+              setGuardrail(null);
+              setToastMsg('Rollback activated and recorded in SHA-256 execution ledger.');
+            } catch (e) {
+              setErrorMsg(e instanceof Error ? e.message : 'Abort failed.');
+            } finally {
+              setBusyAction(null);
+            }
+          } else if (guardrail.kind === 'RESET_EXECUTION') {
+            try {
+              setBusyAction('reset');
+              setErrorMsg(null);
+              const updated = await pointzeroApi.resetPlanExecution(
+                activeOperation.cutoverBundle.plan.id
+              );
+              applyReturnedBundle(updated);
+              setCurrentTimeMin(0);
+              setGuardrail(null);
+              setToastMsg('Reset all plan tasks to To Do.');
+            } catch (e) {
+              setErrorMsg(e instanceof Error ? e.message : 'Reset failed.');
+            } finally {
+              setBusyAction(null);
+            }
+          } else {
+            await executeTransitionTask(guardrail.task.key, 'IN_PROGRESS', reason);
+          }
+        }}
+      />
 
       <PlanModal
         mode={planModalMode}
         projectKey={selectedProject}
-        activePlan={bundle?.plan ?? null}
+        activePlan={activeOperation?.cutoverBundle?.plan ?? null}
         busy={busyAction === 'save-plan'}
         onCancel={() => setPlanModalMode(null)}
-        onSubmit={handleSavePlan}
+        onSubmit={async (values) => {
+          if (!selectedProject) return;
+          try {
+            setBusyAction('save-plan');
+            setErrorMsg(null);
+            const saved = await pointzeroApi.createOrUpdatePlan({
+              projectKey: selectedProject,
+              ...values,
+            });
+            setPlanModalMode(null);
+            await refreshWorkspace(selectedProject);
+            setActiveOperationId(saved.id);
+            setToastMsg(`Saved "${saved.name}".`);
+          } catch (e) {
+            setErrorMsg(e instanceof Error ? e.message : 'Failed to save plan.');
+          } finally {
+            setBusyAction(null);
+          }
+        }}
       />
 
-      {bundle && (
-        <AddTaskModal
-          open={addTaskOpen}
-          planSlug={bundle.plan.plan_slug}
-          resourceMode={bundle.resourceMode}
-          existingTasks={bundle.tasks}
-          assignableUsers={assignableUsers}
-          busy={busyAction === 'create-task'}
-          onCancel={() => setAddTaskOpen(false)}
-          onSubmit={handleCreateTask}
-        />
+      {activeOperation?.cutoverBundle && (
+        <>
+          <AddTaskModal
+            open={addTaskOpen}
+            planSlug={activeOperation.cutoverBundle.plan.plan_slug}
+            resourceMode={activeOperation.cutoverBundle.resourceMode}
+            existingTasks={activeOperation.cutoverBundle.tasks}
+            assignableUsers={assignableUsers}
+            busy={busyAction === 'create-task'}
+            onCancel={() => setAddTaskOpen(false)}
+            onSubmit={async (values) => {
+              try {
+                setBusyAction('create-task');
+                setErrorMsg(null);
+                const res = await pointzeroApi.createPlanTask({
+                  planId: activeOperation.cutoverBundle!.plan.id,
+                  currentTimeMin: getEvalTimeArg(),
+                  ...values,
+                });
+                applyReturnedBundle(res);
+                setAddTaskOpen(false);
+                setToastMsg(`Created Jira issue ${res.createdKey}.`);
+              } catch (e) {
+                setErrorMsg(e instanceof Error ? e.message : 'Failed to create Jira task.');
+              } finally {
+                setBusyAction(null);
+              }
+            }}
+          />
+
+          <ImportIssuesModal
+            open={importModalOpen}
+            projectKey={selectedProject}
+            planSlug={activeOperation.cutoverBundle.plan.plan_slug}
+            busy={busyAction === 'import-issues'}
+            onCancel={() => setImportModalOpen(false)}
+            onImport={async (values) => {
+              try {
+                setBusyAction('import-issues');
+                setErrorMsg(null);
+                const res = await pointzeroApi.importJiraIssuesToPlan({
+                  planId: activeOperation.cutoverBundle!.plan.id,
+                  currentTimeMin: getEvalTimeArg(),
+                  ...values,
+                });
+                applyReturnedBundle(res);
+                setImportModalOpen(false);
+                setToastMsg(`Imported ${res.importedCount} Jira issue(s).`);
+              } catch (e) {
+                setErrorMsg(e instanceof Error ? e.message : 'Import failed.');
+              } finally {
+                setBusyAction(null);
+              }
+            }}
+          />
+        </>
       )}
 
-      {bundle && (
-        <ImportIssuesModal
-          open={importModalOpen}
-          projectKey={selectedProject}
-          planSlug={bundle.plan.plan_slug}
-          busy={busyAction === 'import-issues'}
-          onCancel={() => setImportModalOpen(false)}
-          onImport={handleImportIssues}
-        />
-      )}
+      <footer className="pz-global-footer">
+        <span>
+          <strong>PointZero</strong> · Engineering Operations Assurance for Jira
+          {forgeAvailable ? ` · ${selectedProject || 'Installation scope'}` : ''}
+        </span>
+        <span>
+          <strong>Jira</strong> manages the engineering work. <strong>PointZero</strong> assures
+          and controls the operation.
+        </span>
+      </footer>
     </div>
   );
 }

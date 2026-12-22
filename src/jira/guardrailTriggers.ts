@@ -1,7 +1,20 @@
+import { randomUUID } from 'crypto';
 import { route } from '@forge/api';
 import { getSingleIssue, jiraRequest, RawJiraIssue } from './client';
 import { isBlocksLink } from './graphLoader';
 import { parsePointZeroOps, POINTZERO_OPS_PROP_KEY } from './opsProperty';
+import { getOperationById } from '../db/operation-repository';
+import { getOperationAggregate } from '../db/operation-aggregate-repository';
+import {
+  appendCoreAssuranceLedgerEvent,
+  appendOperationObservation,
+  getLatestOperationSafetyConfig,
+  listCoreOperationMetas,
+} from '../db/operation-assurance-repository';
+import {
+  buildEvidenceSource,
+  evaluateAndPersistCoreDecision,
+} from '../core/reasoning/core-assurance-service';
 
 export const POINTZERO_GUARDRAIL_PROP_KEY = 'pointzero_guardrail';
 const MAX_DFS_FETCHES = 20;
@@ -9,6 +22,7 @@ const MAX_DFS_FETCHES = 20;
 export interface JiraIssueLinkCreatedEvent {
   eventType?: string;
   selfGenerated?: boolean;
+  context?: { installContext?: string };
   issueLink?: {
     id?: string | number;
     sourceIssueId?: string | number;
@@ -24,6 +38,7 @@ export interface JiraIssueLinkCreatedEvent {
 export interface JiraIssueUpdatedEvent {
   eventType?: string;
   selfGenerated?: boolean;
+  context?: { installContext?: string };
   issue?: {
     id?: string;
     key?: string;
@@ -73,6 +88,15 @@ export interface GuardrailTriggerResult {
   bodyText?: string;
 }
 
+export interface CoreJiraSignalParams {
+  installationAri?: string;
+  issueKey: string;
+  eventKind: 'ISSUE_LINK_CREATED' | 'ISSUE_UPDATED';
+  issueStatusName?: string | null;
+  statusCategoryKey?: string | null;
+  detail?: string;
+}
+
 export interface GuardrailDependencies {
   fetchSingleIssue: (issueIdOrKey: string) => Promise<RawJiraIssue>;
   getIssueOpsValue: (issueKey: string) => Promise<unknown>;
@@ -87,6 +111,7 @@ export interface GuardrailDependencies {
     title: string,
     bodyText: string
   ) => Promise<void>;
+  notifyLinkedCoreOperations?: (params: CoreJiraSignalParams) => Promise<string[]>;
 }
 
 const defaultDependencies: GuardrailDependencies = {
@@ -260,6 +285,97 @@ const defaultDependencies: GuardrailDependencies = {
       },
     });
   },
+  notifyLinkedCoreOperations: async (params: CoreJiraSignalParams): Promise<string[]> => {
+    const installAri = params.installationAri?.trim();
+    if (!installAri || !installAri.startsWith('ari:')) {
+      return [];
+    }
+
+    const normalizedIssueKey = params.issueKey.trim().toUpperCase();
+    if (!normalizedIssueKey) return [];
+
+    const metas = await listCoreOperationMetas(installAri, 100);
+    const matchingMetas = metas.filter((m) =>
+      m.linkedJiraKeys.includes(normalizedIssueKey)
+    );
+    if (matchingMetas.length === 0) return [];
+
+    const affectedOpIds: string[] = [];
+    for (const meta of matchingMetas) {
+      const op = await getOperationById(meta.operationId, installAri);
+      if (
+        !op ||
+        op.lifecycle === 'COMPLETED' ||
+        op.lifecycle === 'CANCELLED' ||
+        op.lifecycle === 'FAILED'
+      ) {
+        continue;
+      }
+
+      const nowIso = new Date().toISOString();
+      const source = buildEvidenceSource({
+        sourceType: 'EXTERNAL_SYSTEM',
+        sourceName: 'Jira Webhook Guardrail',
+        actorId: 'jira-webhook',
+      });
+      const statusSummary =
+        params.issueStatusName ?? params.statusCategoryKey ?? params.eventKind;
+
+      await appendOperationObservation({
+        operationId: op.id,
+        installationAri: installAri,
+        source,
+        observation: {
+          id: `obs-${randomUUID()}`,
+          sourceId: source.id,
+          operationId: op.id,
+          reference: { entityType: 'OPERATION', entityId: op.id },
+          subject: 'jira_linked_issue_status',
+          value: {
+            type: 'STRING',
+            value: `${normalizedIssueKey}:${statusSummary}`,
+          },
+          observedAt: nowIso,
+          recordedAt: nowIso,
+          supersedesObservationId: null,
+        },
+        recordedBy: 'jira-webhook',
+      });
+
+      await appendCoreAssuranceLedgerEvent({
+        operationId: op.id,
+        installationAri: installAri,
+        eventType: 'JIRA_ISSUE_EVENT_DETECTED',
+        actorId: 'jira-webhook',
+        stateVersion: op.stateVersion,
+        payload: {
+          issueKey: normalizedIssueKey,
+          eventKind: params.eventKind,
+          issueStatusName: params.issueStatusName ?? null,
+          statusCategoryKey: params.statusCategoryKey ?? null,
+          detail: params.detail ?? null,
+        },
+      });
+
+      const safetyConfig = await getLatestOperationSafetyConfig(op.id, installAri);
+      const hasLinkedJiraClaim =
+        safetyConfig?.claims.some((c) => c.subject === 'jira_linked_issue_status') ?? false;
+      if (hasLinkedJiraClaim) {
+        const aggregate = await getOperationAggregate(op.id, installAri);
+        await evaluateAndPersistCoreDecision({
+          operation: op,
+          aggregate,
+          installationAri: installAri,
+          actorId: 'jira-webhook',
+          safetyConfig,
+        });
+      }
+
+      affectedOpIds.push(op.id);
+    }
+
+    return affectedOpIds;
+  },
 };
 
 function isIssueLinkEvent(
@@ -282,11 +398,14 @@ function hasStatusChange(ev: JiraIssueUpdatedEvent): boolean {
 
 export async function processDependencyGuardrailEvent(
   event: GuardrailProductEvent,
-  deps: GuardrailDependencies = defaultDependencies
+  deps: GuardrailDependencies = defaultDependencies,
+  installationAri?: string,
 ): Promise<GuardrailTriggerResult> {
   if (event.selfGenerated) {
     return { action: 'IGNORED', reason: 'Ignored self-generated Jira event' };
   }
+
+  const resolvedInstallAri = installationAri ?? event.context?.installContext;
 
   if (isIssueLinkEvent(event)) {
     const link = event.issueLink!;
@@ -314,8 +433,26 @@ export async function processDependencyGuardrailEvent(
     }
 
     const seedIssue = await deps.fetchSingleIssue(seedIssueId);
+    const linkedCoreOps = deps.notifyLinkedCoreOperations
+      ? await deps.notifyLinkedCoreOperations({
+          installationAri: resolvedInstallAri,
+          issueKey: seedIssue.key,
+          eventKind: 'ISSUE_LINK_CREATED',
+          issueStatusName: seedIssue.fields.status?.name ?? null,
+          statusCategoryKey: seedIssue.fields.status?.statusCategory?.key ?? null,
+          detail: `New Blocks issue link created (${linkType.name ?? 'Blocks'}) involving ${seedIssue.key}`,
+        })
+      : [];
+
     const ops = parsePointZeroOps(await deps.getIssueOpsValue(seedIssue.key));
     if (!ops) {
+      if (linkedCoreOps.length > 0) {
+        return {
+          action: 'CLEAN',
+          issueKey: seedIssue.key,
+          reason: `Synced Jira issue-link signal to Core Operation(s): ${linkedCoreOps.join(', ')}`,
+        };
+      }
       return {
         action: 'IGNORED',
         issueKey: seedIssue.key,
@@ -406,14 +543,6 @@ export async function processDependencyGuardrailEvent(
     return { action: 'IGNORED', reason: 'Issue update did not change status' };
   }
 
-  const eventCategory = updateEv.issue?.fields?.status?.statusCategory?.key;
-  if (eventCategory && eventCategory !== 'indeterminate') {
-    return {
-      action: 'IGNORED',
-      reason: `Status category "${eventCategory}" is not In Progress`,
-    };
-  }
-
   const issueKeyOrId = String(
     updateEv.issue?.key ?? updateEv.issue?.id ?? ''
   ).trim();
@@ -421,8 +550,54 @@ export async function processDependencyGuardrailEvent(
     return { action: 'IGNORED', reason: 'Missing issue key/id on update event' };
   }
 
+  const eventCategory = updateEv.issue?.fields?.status?.statusCategory?.key;
+  const issueKeyForCoreSync = updateEv.issue?.key?.trim();
+  let linkedCoreOps: string[] = [];
+  if (issueKeyForCoreSync && resolvedInstallAri && deps.notifyLinkedCoreOperations) {
+    linkedCoreOps = await deps.notifyLinkedCoreOperations({
+      installationAri: resolvedInstallAri,
+      issueKey: issueKeyForCoreSync,
+      eventKind: 'ISSUE_UPDATED',
+      issueStatusName: updateEv.issue?.fields?.status?.name ?? null,
+      statusCategoryKey: eventCategory ?? null,
+      detail: `Jira issue status updated (${updateEv.issue?.fields?.status?.name ?? eventCategory ?? 'changed'})`,
+    });
+  }
+
+  if (eventCategory && eventCategory !== 'indeterminate') {
+    if (linkedCoreOps.length > 0) {
+      return {
+        action: 'CLEAN',
+        issueKey: issueKeyForCoreSync,
+        reason: `Synced Jira status signal to Core Operation(s): ${linkedCoreOps.join(', ')}`,
+      };
+    }
+    return {
+      action: 'IGNORED',
+      reason: `Status category "${eventCategory}" is not In Progress`,
+    };
+  }
+
   const seedIssue = await deps.fetchSingleIssue(issueKeyOrId);
+  if (linkedCoreOps.length === 0 && resolvedInstallAri && deps.notifyLinkedCoreOperations) {
+    linkedCoreOps = await deps.notifyLinkedCoreOperations({
+      installationAri: resolvedInstallAri,
+      issueKey: seedIssue.key,
+      eventKind: 'ISSUE_UPDATED',
+      issueStatusName: seedIssue.fields.status?.name ?? null,
+      statusCategoryKey: seedIssue.fields.status?.statusCategory?.key ?? null,
+      detail: `Jira issue status updated (${seedIssue.fields.status?.name ?? 'changed'})`,
+    });
+  }
+
   if (seedIssue.fields.status.statusCategory.key !== 'indeterminate') {
+    if (linkedCoreOps.length > 0) {
+      return {
+        action: 'CLEAN',
+        issueKey: seedIssue.key,
+        reason: `Synced Jira status signal to Core Operation(s): ${linkedCoreOps.join(', ')}`,
+      };
+    }
     return {
       action: 'IGNORED',
       issueKey: seedIssue.key,
@@ -432,6 +607,13 @@ export async function processDependencyGuardrailEvent(
 
   const ops = parsePointZeroOps(await deps.getIssueOpsValue(seedIssue.key));
   if (!ops) {
+    if (linkedCoreOps.length > 0) {
+      return {
+        action: 'CLEAN',
+        issueKey: seedIssue.key,
+        reason: `Synced Jira status signal to Core Operation(s): ${linkedCoreOps.join(', ')}`,
+      };
+    }
     return {
       action: 'IGNORED',
       issueKey: seedIssue.key,
@@ -481,7 +663,12 @@ export async function processDependencyGuardrailEvent(
 }
 
 export async function handleDependencyGuardrailEvent(
-  event: GuardrailProductEvent
+  event: GuardrailProductEvent,
+  context?: { installContext?: string },
 ): Promise<GuardrailTriggerResult> {
-  return processDependencyGuardrailEvent(event);
+  return processDependencyGuardrailEvent(
+    event,
+    defaultDependencies,
+    context?.installContext ?? event.context?.installContext,
+  );
 }

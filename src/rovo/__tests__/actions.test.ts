@@ -16,15 +16,40 @@ vi.mock('../../db/repository', () => ({
 
 vi.mock('../../db/migrations', () => ({
   applyMigrationsWithRetry: vi.fn().mockResolvedValue([]),
+  ensureMigrationsOnce: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock('../../jira/graphLoader', () => ({
   loadAndEvaluatePlan: (...args: unknown[]) => mockLoadAndEvaluatePlan(...args),
 }));
 
+const mockListCoreMetas = vi.fn();
+const mockGetCoreOp = vi.fn();
+const mockGetCoreAgg = vi.fn();
+const mockListCoreTransitions = vi.fn();
+const mockAssembleCoreBundle = vi.fn();
+
+vi.mock('../../db/operation-assurance-repository', () => ({
+  listCoreOperationMetas: (...args: unknown[]) => mockListCoreMetas(...args),
+}));
+
+vi.mock('../../db/operation-repository', () => ({
+  getOperationById: (...args: unknown[]) => mockGetCoreOp(...args),
+  listOperationTransitionEvents: (...args: unknown[]) => mockListCoreTransitions(...args),
+}));
+
+vi.mock('../../db/operation-aggregate-repository', () => ({
+  getOperationAggregate: (...args: unknown[]) => mockGetCoreAgg(...args),
+}));
+
+vi.mock('../../core/reasoning/core-assurance-service', () => ({
+  assembleCoreOperationBundle: (...args: unknown[]) => mockAssembleCoreBundle(...args),
+}));
+
 import {
   evaluatePlanAction,
   getAuditBriefAction,
+  getOperationAssuranceAction,
   simulateSlipAction,
 } from '../actions';
 
@@ -228,5 +253,115 @@ describe('Rovo Cutover Commander actions reliability', () => {
     expect(brief.auditTrail.eventCount).toBe(12);
     expect(brief.auditTrail.verifiedCount).toBe(12);
     expect(brief.auditTrail.sha256ChainHead).toBe('abcdef1234567890');
+  });
+
+  it('exposes Core Operation deterministic assessment and UNKNOWN signals to Rovo & MCP', async () => {
+    mockListCoreMetas.mockResolvedValue([
+      {
+        operationId: 'op-fw-42',
+        installationAri: 'ari:cloud:jira::site/test',
+        createdBy: 'ops-lead',
+        lastConfiguredBy: 'controls-eng',
+        jiraProjectKey: 'FW',
+        linkedJiraKeys: ['FW-1', 'FW-2'],
+        window: null,
+        resourceCapacities: [],
+        updatedAtMs: Date.now(),
+      },
+    ]);
+    mockGetCoreOp.mockResolvedValue({
+      id: 'op-fw-42',
+      name: 'Industrial Controller Firmware v4.2 Rollout',
+      description: 'Three-stage rollout',
+      outcome: { description: 'Rollout complete', successCriteria: ['Group 1-3 verified'] },
+      scope: { included: ['Line A'], excluded: [] },
+      lifecycle: 'IN_PROGRESS',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      stateVersion: 2,
+    });
+    mockGetCoreAgg.mockResolvedValue({
+      recoveryPaths: [
+        {
+          id: 'rec-1',
+          name: 'Rollback to v4.1',
+          trigger: { type: 'CONSTRAINT_VIOLATION', description: 'Abort', id: 't1', sourceTaskIds: [] },
+          maximumDurationMinutes: 45,
+        },
+      ],
+    });
+    mockListCoreTransitions.mockResolvedValue([]);
+    mockAssembleCoreBundle.mockResolvedValue({
+      latestDecision: {
+        outcome: 'DEFER',
+        explanation: 'Safety uncertainty on Stage 2 controller hardware revision.',
+      },
+      authorizationStatus: 'REVOKED',
+      latestAuthorization: { actorId: 'approver-1' },
+      assessmentIsCurrent: true,
+      latestAssessment: {
+        dimensions: [
+          {
+            dimension: 'SAFETY',
+            status: 'UNKNOWN',
+            explanation: 'Missing validation evidence for Rev-C.',
+            findings: [{ status: 'UNKNOWN', message: 'Rev-C not in matrix' }],
+          },
+        ],
+      },
+      observations: [
+        {
+          source: { name: 'Field Engineer', type: 'HUMAN' },
+          observation: {
+            subject: 'controller_hw_revision_validated',
+            value: { type: 'UNKNOWN', reason: 'Group 2 controller uses unvalidated Rev-C hardware' },
+            observedAt: '2026-01-01T00:30:00Z',
+          },
+        },
+      ],
+    });
+
+    const res = (await getOperationAssuranceAction(
+      {},
+      { installContext: 'ari:cloud:jira::site/test' },
+    )) as {
+      count: number;
+      operations: Array<{
+        decisionOutcome: string;
+        authorizationStatus: string;
+        unknownSignals: Array<{ reason: string }>;
+      }>;
+    };
+
+    expect(res.count).toBe(1);
+    expect(res.operations[0].decisionOutcome).toBe('DEFER');
+    expect(res.operations[0].authorizationStatus).toBe('REVOKED');
+    expect(res.operations[0].unknownSignals[0].reason).toContain('Rev-C');
+  });
+
+  it('passes installationAri from context.installContext into listPlans', async () => {
+    mockListPlans.mockResolvedValue([samplePlan]);
+    mockLoadAndEvaluatePlan.mockResolvedValue({
+      plan: samplePlan,
+      resourceMode: 'JIRA_ASSIGNEE',
+      tasks: sampleTasks,
+      templateKeyMap: { T1: 'PZ-1', T2: 'PZ-2' },
+      evaluation: evaluateCutoverPlan({
+        planSlug: samplePlan.plan_slug,
+        name: samplePlan.name,
+        windowMinutes: samplePlan.window_minutes,
+        rtoMinutes: samplePlan.rto_minutes,
+        currentTimeMin: 0,
+        rollbackActive: false,
+        tasks: sampleTasks,
+      }),
+    });
+
+    await evaluatePlanAction(
+      { planSlug: 'core-banking' },
+      { installContext: 'ari:cloud:jira::site/tenant-a' },
+    );
+
+    expect(mockListPlans).toHaveBeenCalledWith(undefined, 'ari:cloud:jira::site/tenant-a');
   });
 });

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Operation } from '../../domain/operation';
+import { Claim } from '../../domain/claims';
+import { Observation } from '../../domain/evidence';
 import { OperationalTask } from '../../domain/task';
 import { SafetyRequirement, SafetyCheck } from '../../domain/safety';
 import { RecoveryPath, RecoveryPrerequisiteCheck } from '../../domain/recovery';
 import { OperationAssessmentContext, evaluateOperation } from '../operation-evaluator';
+import { validateOperationAssessment } from '../../domain/operation-assessment.validation';
 
 const operation: Operation = {
   id: 'op-1',
@@ -45,6 +48,7 @@ const safetyCheck: SafetyCheck = {
   requirementId: 'req-1',
   status: 'SATISFIED',
   explanation: 'Restore test passed.',
+    requiredClaimAssessmentIds: [],
   evidenceObservationIds: ['obs-1'],
 };
 
@@ -76,6 +80,7 @@ const recoveryCheck: RecoveryPrerequisiteCheck = {
   prerequisiteId: 'backup',
   status: 'SATISFIED',
   explanation: 'Backup restore test passed.',
+    requiredClaimAssessmentIds: [],
   evidenceObservationIds: ['obs-1'],
 };
 
@@ -96,6 +101,9 @@ const context = (
   safetyChecks: [safetyCheck],
   recoveryPaths: [recoveryPath],
   recoveryPrerequisiteChecks: [recoveryCheck],
+  claims: [],
+  observations: [],
+  maxEvidenceAgeMs: 60 * 60 * 1000,
   ...overrides,
 });
 
@@ -198,4 +206,159 @@ it('preserves evidence references in dimension findings', () => {
   it('returns the same result for the same input', () => {
     expect(evaluateOperation(context())).toEqual(evaluateOperation(context()));
   });
+
+    it('rejects a satisfied safety check when its required claim is contradicted', () => {
+    const testClaim: Claim = {
+      id: 'claim-1',
+      operationId: 'op-1',
+      statement: 'Backup is verified',
+      reference: { entityType: 'TASK', entityId: 'task-1' },
+      subject: 'backup.verified',
+      expectedValue: { type: 'BOOLEAN', value: true },
+      createdAt: '2026-12-14T10:00:00.000Z',
+    };
+
+    const observation: Observation = {
+      id: 'observation-1',
+      sourceId: 'source-1',
+      operationId: 'op-1',
+      reference: { entityType: 'TASK', entityId: 'task-1' },
+      subject: 'backup.verified',
+      value: { type: 'BOOLEAN', value: false },
+      observedAt: '2026-12-14T10:00:00.000Z',
+      recordedAt: '2026-12-14T10:01:00.000Z',
+      supersedesObservationId: null,
+    };
+
+    const result = evaluateOperation(context({
+      claims: [testClaim],
+      observations: [observation],
+      safetyChecks: [{
+        ...safetyCheck,
+        requiredClaimAssessmentIds: [
+          'operation-assessment-1:CLAIM:claim-1',
+        ],
+      }],
+    }));
+
+    const safety = result.dimensions.find(
+      dimension => dimension.dimension === 'SAFETY',
+    );
+
+    expect(safety?.status).toBe('VIOLATED');
+    expect(safety?.findings[0].code).toBe('SAFETY_BACKUP_VIOLATED');
+    expect(safety?.findings[0].claimAssessmentIds).toContain(
+      'operation-assessment-1:CLAIM:claim-1',
+    );
+    expect(safety?.findings[0].evidenceObservationIds).toContain(
+      'observation-1',
+    );
+  });
+
+    it('rejects a satisfied recovery prerequisite when its required claim is contradicted', () => {
+    const testClaim: Claim = {
+      id: 'claim-1',
+      operationId: 'op-1',
+      statement: 'Backup is verified',
+      reference: { entityType: 'TASK', entityId: 'task-1' },
+      subject: 'backup.verified',
+      expectedValue: { type: 'BOOLEAN', value: true },
+      createdAt: '2026-12-14T10:00:00.000Z',
+    };
+
+    const observation: Observation = {
+      id: 'observation-1',
+      sourceId: 'source-1',
+      operationId: 'op-1',
+      reference: { entityType: 'TASK', entityId: 'task-1' },
+      subject: 'backup.verified',
+      value: { type: 'BOOLEAN', value: false },
+      observedAt: '2026-12-14T10:00:00.000Z',
+      recordedAt: '2026-12-14T10:01:00.000Z',
+      supersedesObservationId: null,
+    };
+
+    const result = evaluateOperation(context({
+      claims: [testClaim],
+      observations: [observation],
+      recoveryPrerequisiteChecks: [{
+        ...recoveryCheck,
+        requiredClaimAssessmentIds: [
+          'operation-assessment-1:CLAIM:claim-1',
+        ],
+      }],
+    }));
+
+    const recovery = result.dimensions.find(
+      dimension => dimension.dimension === 'RECOVERABILITY',
+    );
+
+    expect(recovery?.status).toBe('VIOLATED');
+    expect(recovery?.findings[0].code).toBe(
+      'RECOVERY_PREREQUISITE_VIOLATED',
+    );
+    expect(recovery?.findings[0].claimAssessmentIds).toContain(
+      'operation-assessment-1:CLAIM:claim-1',
+    );
+    expect(recovery?.findings[0].evidenceObservationIds).toContain(
+      'observation-1',
+    );
+  });
+
+    it('marks safety and recovery UNKNOWN when required claim evidence is missing', () => {
+    const testClaim: Claim = {
+      id: 'claim-1',
+      operationId: 'op-1',
+      statement: 'Backup is verified',
+      reference: { entityType: 'TASK', entityId: 'task-1' },
+      subject: 'backup.verified',
+      expectedValue: { type: 'BOOLEAN', value: true },
+      createdAt: '2026-12-14T10:00:00.000Z',
+    };
+
+    const requiredClaimId = 'operation-assessment-1:CLAIM:claim-1';
+
+    const result = evaluateOperation(context({
+      claims: [testClaim],
+      observations: [],
+      safetyChecks: [{
+        ...safetyCheck,
+        requiredClaimAssessmentIds: [requiredClaimId],
+      }],
+      recoveryPrerequisiteChecks: [{
+        ...recoveryCheck,
+        requiredClaimAssessmentIds: [requiredClaimId],
+      }],
+    }));
+
+    const safety = result.dimensions.find(
+      dimension => dimension.dimension === 'SAFETY',
+    );
+    const recovery = result.dimensions.find(
+      dimension => dimension.dimension === 'RECOVERABILITY',
+    );
+
+    expect(safety?.status).toBe('UNKNOWN');
+    expect(safety?.findings[0].code).toBe('SAFETY_BACKUP_UNKNOWN');
+
+    expect(recovery?.status).toBe('UNKNOWN');
+    expect(recovery?.findings[0].code).toBe(
+      'RECOVERY_PREREQUISITE_UNKNOWN',
+    );
+
+    expect(result.status).toBe('UNKNOWN');
+  });
+    it('returns an assessment that passes operation assessment validation', () => {
+  const assessment = evaluateOperation(context());
+
+  expect(validateOperationAssessment(assessment)).toEqual([]);
+});
+    it('rejects an assessment with invalid evaluation metadata', () => {
+  expect(() =>
+    evaluateOperation({
+      ...context(),
+      evaluatedAt: 'invalid-timestamp',
+    }),
+  ).toThrow(/Operation assessment invariant violation/);
+});
 });
