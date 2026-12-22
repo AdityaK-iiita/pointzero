@@ -1,0 +1,16 @@
+<svg width="24" height="24" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="pz-diag" x1="22" y1="78" x2="78" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B63E5" />
+      <stop offset="48%" stop-color="#298DFF" />
+      <stop offset="100%" stop-color="#0D6EFD" />
+    </linearGradient>
+    <linearGradient id="pz-bracket" x1="14" y1="14" x2="86" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0E6DF2" />
+      <stop offset="100%" stop-color="#0958D9" />
+    </linearGradient>
+  </defs>
+  <path d="M 14 58.2 V 41.5 Q 14 38.2 16.3 35.9 L 35.9 16.3 Q 38.2 14 41.5 14 H 62.5 Q 65 14 63.2 16.4 L 53.2 26.4 Q 51.6 28 49.4 28 H 44.5 Q 42.5 28 41.1 29.4 L 29.4 41.1 Q 28 42.5 28 44.5 V 48.2 Q 28 50.2 26.6 51.6 L 18.4 59.8 Q 14 62.4 14 58.2 Z" fill="url(#pz-bracket)" />
+  <path d="M 67.8 15.8 A 8.9 8.9 0 1 1 80.4 28.4 L 17.2 88.2 Q 14 90.2 14 86.4 V 74.2 Q 14 72 15.6 70.4 Z" fill="url(#pz-diag)" />
+  <path d="M 79 37 A 7 7 0 0 1 86 44 V 58.5 Q 86 61.8 83.7 64.1 L 64.1 83.7 Q 61.8 86 58.5 86 H 44 A 7 7 0 0 1 44 72 H 54.5 Q 56.5 72 57.9 70.6 L 70.6 57.9 Q 72 56.5 72 54.5 V 44 A 7 7 0 0 1 79 37 Z" fill="url(#pz-bracket)" />
+</svg>

@@ -2,6 +2,7 @@ modules:
   jira:globalPage:
     - key: pz-command-center
       title: PointZero
+      icon: resource:main-ui;pointzero-icon.svg
       resource: main-ui
       resolver:
         function: pz-resolver
@@ -19,6 +20,7 @@ modules:
   jira:projectPage:
     - key: pz-project-command
       title: PointZero
+      icon: resource:main-ui;pointzero-icon.svg
       resource: main-ui
       resolver:
         function: pz-resolver
@@ -29,7 +31,7 @@ modules:
       resource: main-ui
       resolver:
         function: pz-resolver
-      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      icon: resource:main-ui;pointzero-icon.svg
 
   jira:entityProperty:
     - key: pointzero-ops-property
