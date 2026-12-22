@@ -277,6 +277,7 @@ export default function App() {
         if (typed.moduleKey !== 'pz-issue-ops-panel') {
           try {
             await pointzeroApi.ping();
+            await pointzeroApi.ensureMigrations();
             const [list] = await Promise.all([
               pointzeroApi.listProjects(),
               refreshApproverStatus(),
@@ -758,20 +759,43 @@ export default function App() {
     setBusyAction('seed-flagship');
     setErrorMsg(null);
     try {
-      const seeded = await pointzeroApi.seedFlagshipFirmwareScenario(
-        selectedProject || undefined
-      );
-      await loadCoreOperations();
+      const targetProject = selectedProject || undefined;
+      const seeded = await pointzeroApi.seedFlagshipFirmwareScenario(targetProject);
+      let cutoverSeeded = false;
+      let cutoverWarning: string | null = null;
+      if (selectedProject && plans.length === 0) {
+        try {
+          await pointzeroApi.seedDemoPlan(selectedProject, false);
+          cutoverSeeded = true;
+        } catch (cutErr) {
+          cutoverWarning =
+            cutErr instanceof Error
+              ? cutErr.message
+              : 'Sample cutover schedule could not be seeded.';
+        }
+      }
+      if (selectedProject) {
+        await refreshWorkspace(selectedProject);
+      } else {
+        await loadCoreOperations();
+      }
       setActiveOperationId(seeded.operation.id);
       setControlSection('OVERVIEW');
-      const jiraCount = seeded.linkedJiraIssues?.length ?? seeded.linkedJiraKeys?.length ?? seeded.meta?.linkedJiraKeys.length ?? 0;
-      if (seeded.jiraSyncWarning) {
-        setErrorMsg(seeded.jiraSyncWarning);
+      const jiraCount =
+        seeded.linkedJiraIssues?.length ??
+        seeded.linkedJiraKeys?.length ??
+        seeded.meta?.linkedJiraKeys.length ??
+        0;
+      const warnings = [seeded.jiraSyncWarning, cutoverWarning].filter(
+        (w): w is string => Boolean(w)
+      );
+      if (warnings.length > 0) {
+        setErrorMsg(warnings.join(' · '));
       }
       setToastMsg(
         `Ready: Firmware v4.2 Rollout (${seeded.decisionRecord.decision.outcome})${
-          jiraCount > 0 ? ` with ${jiraCount} linked Jira issues.` : '.'
-        }`
+          jiraCount > 0 ? ` with ${jiraCount} linked Jira issues` : ''
+        }${cutoverSeeded ? ' + Core Banking Cutover Plan loaded.' : '.'}`
       );
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Failed to seed Flagship scenario.');
